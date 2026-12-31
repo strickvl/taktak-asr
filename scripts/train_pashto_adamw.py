@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Dual-GPU DDP Zapformer v10 c6 trainer with AdamW + differential LRs + INT4 QAT for cross-lingual TinyASR."""
+"""Dual-GPU DDP Zapformer v10 c6 trainer with AdamW + differential LRs + export-matched INT4 QAT."""
 from __future__ import annotations
 
 import argparse
+import collections
 import json
 import math
 import os
@@ -18,7 +19,7 @@ import torch
 import torch.distributed as dist
 import torch.nn as nn
 from lhotse import CutSet, Fbank, FbankConfig, load_manifest_lazy
-from lhotse.dataset import DynamicBucketingSampler, K2SpeechRecognitionDataset, OnTheFlyFeatures, SpecAugment
+from lhotse.dataset import DynamicBucketingSampler, K2SpeechRecognitionDataset, OnTheFlyFeatures, PerturbSpeed, SpecAugment
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader
 
@@ -55,7 +56,6 @@ def build_model(recipe_path: Path, vocab_size: int, device: torch.device):
 
     cfg = json.loads(recipe_path.read_text())
     parser = ztrain.get_parser()
-    # Add datamodule args so parser accepts full recipe
     cli = []
     for k, v in cfg["args"].items():
         cli.extend([f"--{k}", str(v)])
@@ -88,6 +88,7 @@ def make_dataloaders(
     num_workers: int,
     seed: int,
     no_spec_aug: bool = False,
+    speed_perturb: bool = False,
 ):
     from v9_data import RankShardManifest
 
@@ -99,6 +100,10 @@ def make_dataloaders(
     train_cuts = CutSet.mux(*srcs, weights=list(mix.values()), seed=seed + rank)
     train_cuts = train_cuts.filter(lambda c: 0.5 <= c.duration <= 30.0)
 
+    cut_transforms = []
+    if speed_perturb:
+        cut_transforms.append(PerturbSpeed(factors=[0.95, 1.05], p=0.3))
+
     spec_aug = SpecAugment(
         time_warp_factor=80,
         num_frame_masks=2,
@@ -109,6 +114,7 @@ def make_dataloaders(
     )
     train_ds = K2SpeechRecognitionDataset(
         input_strategy=OnTheFlyFeatures(Fbank(FbankConfig(num_mel_bins=80))),
+        cut_transforms=cut_transforms,
         input_transforms=[] if no_spec_aug else [spec_aug],
         return_cuts=True,
     )
@@ -181,19 +187,30 @@ def forward_batch(model, batch, tok, lang_id_map, mask_table, device, *, is_trai
 
 @torch.no_grad()
 def evaluate(model, valid_dl, tok, lang_id_map, mask_table, device, world_size: int) -> tuple[float, float, float]:
+    """Evaluate under fixed deployment streaming geometry (chunk=16, left_context=128)."""
+    m = model.module if isinstance(model, DDP) else model
+    orig_cs = m.encoder.chunk_size
+    orig_lc = m.encoder.left_context_frames
     model.eval()
-    tot_sl = tot_pl = tot_fr = 0.0
-    for batch in valid_dl:
-        _, sl, pl, fr = forward_batch(model, batch, tok, lang_id_map, mask_table, device, is_training=False)
-        tot_sl += sl
-        tot_pl += pl
-        tot_fr += fr
+    try:
+        m.encoder.chunk_size = [16]
+        m.encoder.left_context_frames = [128]
+        tot_sl = tot_pl = tot_fr = 0.0
+        for batch in valid_dl:
+            _, sl, pl, fr = forward_batch(model, batch, tok, lang_id_map, mask_table, device, is_training=False)
+            tot_sl += sl
+            tot_pl += pl
+            tot_fr += fr
+    finally:
+        m.encoder.chunk_size = orig_cs
+        m.encoder.left_context_frames = orig_lc
+        model.train()
+
     stats = torch.tensor([tot_sl, tot_pl, tot_fr], dtype=torch.float64, device=device)
     if world_size > 1:
         dist.all_reduce(stats, op=dist.ReduceOp.SUM)
     sl_avg = (stats[0] / stats[2].clamp(min=1)).item()
     pl_avg = (stats[1] / stats[2].clamp(min=1)).item()
-    model.train()
     return sl_avg + pl_avg, sl_avg, pl_avg
 
 
@@ -205,29 +222,51 @@ def lr_mult(step: int, total_steps: int, warmup_steps: int, min_ratio: float = 0
 
 
 def apply_qat(model: nn.Module) -> None:
-    import collections
+    """Attach fake-quantization mirroring export_tzf_zapformer.py:155-183 1-to-1."""
     import torch.nn.utils.parametrize as P
-    from fake_quant import fake_quant as _fq, parse as _qparse, part as _qpart
+    from fake_quant import fake_quant as _fq
 
     class _FQ(nn.Module):
         def __init__(self, bits: int, group: int):
             super().__init__()
             self.bits, self.group = bits, group
+
         def forward(self, w: torch.Tensor) -> torch.Tensor:
             return w + (_fq(w.detach(), self.bits, self.group) - w).detach()
 
-    scheme = "all=4g64,join=8,dec=8,embed=8"
-    sch = _qparse(scheme)
     nq = collections.Counter()
+    n_tensors = 0
     for mn, mod in list(model.named_modules()):
         w = mod._parameters.get("weight")
-        if mn.startswith(("simple_am_proj", "simple_lm_proj", "lang_dec", "lab_")) or "lab_" in mn or w is None or w.dim() < 2:
+        if w is None:
             continue
-        bits, group = sch.get(_qpart(mn + ".weight"), sch.get("rest", sch.get("all", (8, 0))))
+        k = f"{mn}.weight"
+        if k.startswith(("simple_am_proj.", "simple_lm_proj.", "ctc_output.")):
+            continue
+        quant = (
+            w.ndim == 2
+            and ".proj.weight" not in k
+            and "rel_pos.weight" not in k
+            and w.shape[1] % 16 == 0
+            and w.shape[0] >= 64
+        )
+        if not quant:
+            continue
+        is_hi = k.startswith(("decoder.", "joiner.", "encoder_embed.", "lang_"))
+        bits = 8 if (is_hi or w.shape[1] % 64 != 0) else 4
+        group = (
+            w.shape[1]
+            if k in ("decoder.embedding.weight", "joiner.output_linear.weight", "encoder_embed.out.weight")
+            else 64
+        )
+        if w.shape[1] % group != 0:
+            group = w.shape[1]
         P.register_parametrization(mod, "weight", _FQ(bits, group))
-        nq[f"{bits}g{group}"] += w.numel()
-    summary = {k: f"{v / 1e6:.2f}M" for k, v in nq.items()}
-    print(f"[QAT] attached {scheme}: {summary}", flush=True)
+        glabel = "row" if group == w.shape[1] else f"g{group}"
+        nq[f"{bits}{glabel}"] += w.numel()
+        n_tensors += 1
+    summary = {k: f"{v / 1e6:.2f}M" for k, v in sorted(nq.items())}
+    print(f"[QAT] export-matched on {n_tensors} tensors: {summary}", flush=True)
 
 
 def save_clean_state(model: nn.Module, path: Path, step: int) -> None:
@@ -267,6 +306,8 @@ def main() -> None:
     p.add_argument("--freeze-dec-join", action="store_true")
     p.add_argument("--freeze-encoder", action="store_true")
     p.add_argument("--no-spec-aug", action="store_true")
+    p.add_argument("--speed-perturb", action="store_true")
+    p.add_argument("--strict-init", action="store_true")
     args = p.parse_args()
 
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))
@@ -285,16 +326,17 @@ def main() -> None:
 
     model, _ = build_model(args.config, tok.vocab_size, device)
 
-    # Load warm-start or soup weights
     raw_ckpt = torch.load(args.init, map_location="cpu", weights_only=False)
     src_sd = raw_ckpt.get("model", raw_ckpt) if isinstance(raw_ckpt, dict) else raw_ckpt
     own_sd = model.state_dict()
     keep = {k: v for k, v in src_sd.items() if k in own_sd and own_sd[k].shape == v.shape}
     res = model.load_state_dict(keep, strict=False)
+    if args.strict_init and (len(keep) != len(own_sd) or res.missing_keys):
+        raise RuntimeError(f"strict_init failed: loaded {len(keep)}/{len(own_sd)}, missing={res.missing_keys[:5]}")
     if local_rank == 0:
         n_params = sum(p_.numel() for p_ in model.parameters())
         print(
-            f"[init] loaded {len(keep)}/{len(src_sd)} tensors from {args.init} "
+            f"[init] loaded {len(keep)}/{len(own_sd)} tensors from {args.init} "
             f"(new={len(res.missing_keys)}: {sorted({k.partition(chr(46))[0] for k in res.missing_keys})}), "
             f"params={n_params:,}",
             flush=True,
@@ -319,7 +361,6 @@ def main() -> None:
         if local_rank == 0:
             print(f"[freeze] froze {n_frz} decoder/joiner/simple/lang params", flush=True)
 
-    # Allowed token mask
     mask_table = torch.full((len(langs_list), tok.vocab_size), -1.0e4, device=device)
     for i, l in enumerate(langs_list):
         mask_table[i, :32] = 0.0
@@ -329,7 +370,6 @@ def main() -> None:
     if world_size > 1:
         model = DDP(model, device_ids=[local_rank], find_unused_parameters=True)
 
-    # Differential parameter groups: faster LR for newly initialized Pashto heads, gentler for pretrained encoder
     head_decay, head_nodecay, enc_decay, enc_nodecay = [], [], [], []
     for n, param in model.named_parameters():
         if not param.requires_grad:
@@ -352,13 +392,16 @@ def main() -> None:
     optimizer = torch.optim.AdamW(param_groups, betas=(0.9, 0.98), eps=1e-8)
 
     train_dl, valid_dl = make_dataloaders(
-        args.mix, args.valid, local_rank, world_size, args.max_duration, args.num_workers, args.seed, args.no_spec_aug
+        args.mix, args.valid, local_rank, world_size, args.max_duration, args.num_workers, args.seed,
+        args.no_spec_aug, args.speed_perturb,
     )
 
+    valid_history = []
     if local_rank == 0:
         args.exp_dir.mkdir(parents=True, exist_ok=True)
         vl, vsl, vpl = evaluate(model, valid_dl, tok, lang_id_map, mask_table, device, world_size)
-        print(f"[step    0] VALID loss={vl:.4f} simple={vsl:.4f} pruned={vpl:.4f}", flush=True)
+        print(f"[step    0] VALID(16,128) loss={vl:.4f} simple={vsl:.4f} pruned={vpl:.4f}", flush=True)
+        valid_history.append({"step": 0, "loss": vl, "simple": vsl, "pruned": vpl})
     else:
         evaluate(model, valid_dl, tok, lang_id_map, mask_table, device, world_size)
 
@@ -402,16 +445,18 @@ def main() -> None:
             )
             win_sl = win_pl = win_fr = 0.0
 
+        if (step % args.save_every == 0 or step == args.steps) and local_rank == 0:
+            save_clean_state(model, args.exp_dir / f"checkpoint-{step}.pt", step)
+
         if step % args.valid_every == 0 or step == args.steps:
             vl, vsl, vpl = evaluate(model, valid_dl, tok, lang_id_map, mask_table, device, world_size)
             if local_rank == 0:
-                print(f"[step {step:4d}] VALID loss={vl:.4f} simple={vsl:.4f} pruned={vpl:.4f}", flush=True)
+                print(f"[step {step:4d}] VALID(16,128) loss={vl:.4f} simple={vsl:.4f} pruned={vpl:.4f}", flush=True)
+                valid_history.append({"step": step, "loss": vl, "simple": vsl, "pruned": vpl})
+                (args.exp_dir / "valid_history.json").write_text(json.dumps(valid_history, indent=2) + "\n")
                 if vl < best_valid:
                     best_valid = vl
                     save_clean_state(model, args.exp_dir / "best.pt", step)
-
-        if (step % args.save_every == 0 or step == args.steps) and local_rank == 0:
-            save_clean_state(model, args.exp_dir / f"checkpoint-{step}.pt", step)
 
     if world_size > 1:
         dist.destroy_process_group()

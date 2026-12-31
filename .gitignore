@@ -17,3 +17,6 @@ upstream/
 
 logs/
 tools/tinyasr-eval/target/
+results/preds_*/
+results/*wali*
+results/*ood*

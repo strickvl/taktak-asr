@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Wrapper around upstream export_tzf_zapformer.py that unwraps QAT parametrizations and exports .tzf.gz."""
+"""Wrapper around upstream export_tzf_zapformer.py that unwraps QAT parametrizations and exports deterministic .tzf.gz."""
 from __future__ import annotations
 
 import argparse
@@ -51,7 +51,7 @@ def main() -> None:
     p.add_argument("tok_dir", type=Path)
     p.add_argument("out_tzf_gz", type=Path)
     p.add_argument("--langs", default="ps")
-    p.add_argument("--int4", action="store_true", default=True)
+    p.add_argument("--int4", action=argparse.BooleanOptionalAction, default=True)
     args = p.parse_args()
 
     out_gz = args.out_tzf_gz
@@ -71,11 +71,12 @@ def main() -> None:
         use_int8=not args.int4,
         use_int4=args.int4,
     )
-    with out_raw.open("rb") as src, gzip.open(out_gz, "wb", compresslevel=9) as dst:
-        dst.write(src.read())
+    with out_raw.open("rb") as src, out_gz.open("wb") as raw_dst:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_dst, compresslevel=9, mtime=0) as dst:
+            dst.write(src.read())
     out_raw.unlink()
     sz = out_gz.stat().st_size / (1024 * 1024)
-    print(f"Exported {out_gz} ({sz:.2f} MiB)")
+    print(f"Exported {out_gz} ({sz:.2f} MiB, int4={args.int4})")
 
 
 if __name__ == "__main__":
