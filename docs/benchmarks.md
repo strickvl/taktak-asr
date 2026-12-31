@@ -40,7 +40,7 @@ Mirroring `export_tzf_zapformer.py:155–183` 1-to-1 inside `apply_qat()` (166 q
 
 - All clips in the 6 head-to-head benchmarks are `<= 30.0s`, so Whisper baselines run in clean single-window batches with no chunk truncation.
 - `OmniASRForCTC` (`hf-audio/omniasr-ctc-*`) uses token `0` (`<s>`) as its CTC blank token (`ParakeetTokenizer`), so `scripts/benchmark_baselines.py` explicitly collapses consecutive repeats and strips blank `0` before decoding.
-- 4-thread CPU speed was measured on the exact same machine (`keukegen`, `torch.set_num_threads(4)` for PyTorch baselines, `--threads 4` for Rust `tinyasr-eval`).
+- 4-thread CPU speed was measured on the exact same machine (AMD Ryzen 9 7950X, `torch.set_num_threads(4)` for PyTorch baselines, `--threads 4` for Rust `tinyasr-eval`).
 - **Shared cleanup (both modes):** Unicode NFC normalization, strip XML tags (`<hesitation>`, `<noise>`) and bracket tags (`[unclear]`, `[disfluency]`, `[laugh]`), strip bullets (`•`), strip harakat diacritics, strip punctuation, and fold pure keyboard variants (`ك→ک`, `گ→ګ`, `ى→ی`, Urdu *heh* variants `→ ه`).
 - **Strict WER/CER:** Preserves all five distinct Pashto *yeh* characters (`ی / ي / ې / ۍ / ئ`) and *alef* forms. **Normalized WER/CER:** Collapses *yeh* variants (`ي/ې/ۍ/ئ → ی`), *alef* forms (`آ/أ/إ → ا`), `ة → ه`, and `ZWNJ → space`.
 
