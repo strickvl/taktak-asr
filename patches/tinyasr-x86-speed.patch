@@ -1,0 +1,1316 @@
+diff -ruN '--exclude=target' '--exclude=.git' '--exclude=prof.rs' a/src/file.rs b/src/file.rs
+--- a/src/file.rs	2026-12-31 10:59:54.338538863 +0100
++++ b/src/file.rs	2026-12-31 21:24:42.060750971 +0100
+@@ -37,6 +37,7 @@
+     vad_done: usize,
+     lang: usize, // its place among the model's languages
+     beam: usize,
++    use_eou: bool,
+     open0: usize,        // global frame where the next piece starts
+     ctx: usize,          // frames of left context for it
+     eou_tried_to: usize, // global frame up to which EOU was already checked for the current `open0`
+@@ -59,7 +60,7 @@
+         Ok(Transcription {
+             m, audio: Vec::new(), vf: Vec::new(), base_frame: 0, total_samples: 0, audio_eof: false,
+             vad: VadState::new(), vad_in: false, vad_done: 0,
+-            lang, beam: beam.max(1), open0: 0, ctx: 0, eou_tried_to: 0, ended: true, last_end: 0.0,
++            lang, beam: beam.max(1), use_eou: true, open0: 0, ctx: 0, eou_tried_to: 0, ended: true, last_end: 0.0,
+             para: crate::tinypar::ParaState::new(), pending: alloc::collections::VecDeque::new(),
+             ctx_graph: None, eof: false,
+         })
+@@ -86,6 +87,11 @@
+         self.ctx_graph = self.m.asr.build_context_phrases(self.lang, phrases, score);
+     }
+ 
++    /// Enable or disable end-of-turn (EOU) head probes in offline transcription.
++    pub fn set_eou(&mut self, use_eou: bool) {
++        self.use_eou = use_eou;
++    }
++
+     /// Append a chunk of 16 kHz mono f32 samples. Ignored after [`Self::finish`].
+     pub fn push(&mut self, pcm: &[f32]) {
+         if self.audio_eof || pcm.is_empty() {
+@@ -151,9 +157,38 @@
+     /// piece doesn't wait for all of it to be heard.
+     fn heard_to(&mut self, to: usize) {
+         let to = to.min(self.total_frames());
++        let f_start = self.base_frame + self.vf.len();
++        if f_start >= to {
++            return;
++        }
+         let (vad_on, vad_off) = (self.m.asr.vad_on, self.m.asr.vad_off);
+         let base_samp = self.base_frame * FR as usize;
+-        for f in self.base_frame + self.vf.len()..to {
++        let target_end = to * FR as usize;
++        let avail_end = base_samp + self.audio.len();
++        let max_end = target_end.min(avail_end);
++        let n_chunks = if max_end > self.vad_done && self.vad_done >= base_samp {
++            (max_end - self.vad_done) / CHUNK
++        } else {
++            0
++        };
++        if n_chunks >= 4 {
++            let off = self.vad_done - base_samp;
++            let mut probs = vec![0.0f32; n_chunks];
++            self.m.vad.chunks_batch(&mut self.vad, &self.audio[off..off + n_chunks * CHUNK], n_chunks, &mut probs);
++            let mut ci = 0;
++            for f in f_start..to {
++                let end = (f + 1) * FR as usize;
++                while ci < n_chunks && self.vad_done + CHUNK <= end {
++                    let p = probs[ci];
++                    self.vad_in = p > vad_on || (self.vad_in && p > vad_off);
++                    self.vad_done += CHUNK;
++                    ci += 1;
++                }
++                self.vf.push(self.vad_in);
++            }
++            return;
++        }
++        for f in f_start..to {
+             let end = (f + 1) * FR as usize;
+             while self.vad_done + CHUNK <= end {
+                 let off = self.vad_done.saturating_sub(base_samp);
+@@ -268,7 +303,8 @@
+         // (the head needs it so: with 0.8 s more silence heard, its P falls from ~0.95 to ~0.4); the words come out
+         // the same or better (FLEURS, LibriSpeech, Golos, VOA: WER within +-0.3 of decoding the piece again with the
+         // silence added, no last words lost)
+-        let share = self.m.asr.has_head();
++        let use_eou = self.use_eou && self.m.asr.has_head();
++        let share = use_eou;
+         loop {
+             let Some(first) = self.speech_from(self.open0) else {
+                 if !self.audio_eof && self.ctx == 0 {
+@@ -290,7 +326,7 @@
+                 quiet = if self.vf_at(b) { 0 } else { quiet + 1 };
+                 b += 1;
+                 // 0.24 s into a pause: has the speaker finished? (the turn so far, <= 30 s; ended at 0.48 s of silence)
+-                if quiet == 6 && self.m.asr.has_head() {
++                if quiet == 6 && use_eou {
+                     if !self.audio_eof && b + 6 + tail_pad > n {
+                         // Need 0.24 s to confirm the pause + 1.0 s lookahead for `spans` before running EOU.
+                         return None;
+@@ -358,7 +394,7 @@
+                             last.w = crate::compat::cat_char(trim_trail(&last.w, &self.m.asr.langs[self.lang]), end_mark(&self.m.asr.langs[self.lang]));
+                         }
+                     }
+-                } else if last && ws.last().is_some_and(|w| open_end(&w.w, &self.m.asr.langs[self.lang])) {
++                } else if use_eou && last && ws.last().is_some_and(|w| open_end(&w.w, &self.m.asr.langs[self.lang])) {
+                     // the audio ends inside the sentence, with no mark or a plain full stop: the end-of-turn head (as
+                     // live, on the turn with at least 0.24 s of silence after it) gives a full stop if the speaker had
+                     // finished, "..." if not
+diff -ruN '--exclude=target' '--exclude=.git' '--exclude=prof.rs' a/src/kernels.rs b/src/kernels.rs
+--- a/src/kernels.rs	2026-12-31 10:59:54.339538855 +0100
++++ b/src/kernels.rs	2026-12-31 21:24:42.059750979 +0100
+@@ -95,12 +95,27 @@
+     out
+ }
+ 
++/// Fast FMA AVX-512 `gemm` (2-panel 8x32 direct-store) for Packed weights.
++pub fn gemm_fast(a: &[f32], m: usize, b: &Packed, bias: Option<&[f32]>) -> Vec<f32> {
++    let (n, k) = (b.n, b.k);
++    assert!(a.len() >= m * k);
++    let mut out = crate::pool::any(m * n);
++    blocked_fma(&a[..m * k], b, bias, &mut out);
++    out
++}
++
+ /// `gemm` into out (m x n, written whole).
+ pub fn gemm_into(a: &[f32], m: usize, b: &Packed, bias: Option<&[f32]>, out: &mut [f32]) {
+     assert!(a.len() >= m * b.k && out.len() == m * b.n);
+     gemm_rows(&a[..m * b.k], b, bias, out);
+ }
+ 
++/// Fast FMA AVX-512 `gemm_into` for Packed weights.
++pub fn gemm_fast_into(a: &[f32], m: usize, b: &Packed, bias: Option<&[f32]>, out: &mut [f32]) {
++    assert!(a.len() >= m * b.k && out.len() == m * b.n);
++    blocked_fma(&a[..m * b.k], b, bias, out);
++}
++
+ fn gemm_rows(a: &[f32], b: &Packed, bias: Option<&[f32]>, out: &mut [f32]) {
+     blocked(a, b, bias, out);
+ }
+@@ -166,6 +181,52 @@
+     });
+ }
+ 
++/// Fast AVX-512 FMA 2-panel (8x32) cache-blocked GEMM for `Packed` weights.
++#[inline(never)]
++fn blocked_fma(a: &[f32], b: &Packed, bias: Option<&[f32]>, out: &mut [f32]) {
++    #[cfg(target_arch = "x86_64")]
++    if x86() == X86::Avx512 {
++        let (n, k) = (b.n, b.k);
++        let m = a.len() / k;
++        let mb = crate::par::block_rows(m, MB);
++        let np = n.div_ceil(NR);
++        crate::par::chunks_mut(out, mb * n, m * n * k, |blk, out| {
++            let i0 = blk * mb;
++            let i1 = (i0 + mb).min(m);
++            let mut jp = 0;
++            while jp + 1 < np {
++                let p0 = b.panel(jp);
++                let p1 = b.panel(jp + 1);
++                let j0 = jp * NR;
++                let j1 = (jp + 1) * NR;
++                let cols1 = NR.min(n - j1);
++                let mut init0 = [0f32; NR];
++                let mut init1 = [0f32; NR];
++                if let Some(bias) = bias {
++                    init0.copy_from_slice(&bias[j0..j0 + NR]);
++                    init1[..cols1].copy_from_slice(&bias[j1..j1 + cols1]);
++                }
++                #[allow(unsafe_code)]
++                unsafe { x86::rows_avx512_fma_x2(&a[i0 * k..i1 * k], k, p0, p1, &init0, &init1, &mut out[j0..], n, cols1) };
++                jp += 2;
++            }
++            if jp < np {
++                let panel = b.panel(jp);
++                let j0 = jp * NR;
++                let cols = NR.min(n - j0);
++                let mut init = [0f32; NR];
++                if let Some(bias) = bias {
++                    init[..cols].copy_from_slice(&bias[j0..j0 + cols]);
++                }
++                #[allow(unsafe_code)]
++                unsafe { x86::rows_avx512_fma(&a[i0 * k..i1 * k], k, panel, &init, &mut out[j0..], n, cols) };
++            }
++        });
++        return;
++    }
++    blocked(a, b, bias, out);
++}
++
+ /// Rows of `a` (k each) x one panel into the first `cols` columns of `out` (row r at r * stride), MR rows per
+ /// micro-kernel call. Non-generic and `#[inline(never)]` so `blocked<Packed/Quant/QuantF>` share one copy.
+ #[inline(never)]
+@@ -671,8 +732,62 @@
+     wasm::logistic4(x, true);
+ }
+ 
+-/// `sigmoid` in place, vectorized on aarch64 NEON and WASM SIMD128: 1 / (1 + exp(-v)).
++/// `swash` in place, vectorized on AVX-512, aarch64 NEON, and WASM SIMD128.
++pub fn swash_inplace(x: &mut [f32]) {
++    #[cfg(target_arch = "x86_64")]
++    if x86() >= X86::Avx512 {
++        #[allow(unsafe_code)]
++        crate::par::chunks_mut(x, 16384, x.len() * 24, |_, c| unsafe { x86::swoosh_affine_avx512(c, 0.25, 4.0, 1.0, 0.078_315_42) });
++        return;
++    }
++    #[cfg(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128")))]
++    {
++        let n = x.len() / 4 * 4;
++        swash4(&mut x[..n]);
++        for v in &mut x[n..] {
++            let y = 4.0 * *v - 1.0;
++            let sp = y.max(0.0) + ln(1.0 + exp(-y.abs()));
++            *v = 0.25 * sp - 0.08 * *v - 0.078_315_42;
++        }
++        return;
++    }
++    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128"))))]
++    map(x, |v| {
++        let y = 4.0 * v - 1.0;
++        let sp = y.max(0.0) + ln(1.0 + exp(-y.abs()));
++        0.25 * sp - 0.08 * v - 0.078_315_42
++    });
++}
++
++/// `silu` in place, vectorized on AVX-512, aarch64 NEON, and WASM SIMD128: v / (1 + exp(-v)).
++pub fn silu_inplace(x: &mut [f32]) {
++    #[cfg(target_arch = "x86_64")]
++    if x86() >= X86::Avx512 {
++        #[allow(unsafe_code)]
++        crate::par::chunks_mut(x, 16384, x.len() * 16, |_, c| unsafe { x86::logistic_avx512(c, true) });
++        return;
++    }
++    #[cfg(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128")))]
++    {
++        let n = x.len() / 4 * 4;
++        silu4(&mut x[..n]);
++        for v in &mut x[n..] {
++            *v = *v * sigmoid(*v);
++        }
++        return;
++    }
++    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128"))))]
++    map(x, |v| v * sigmoid(v));
++}
++
++/// `sigmoid` in place, vectorized on AVX-512, aarch64 NEON, and WASM SIMD128: 1 / (1 + exp(-v)).
+ pub fn sigmoid_inplace(x: &mut [f32]) {
++    #[cfg(target_arch = "x86_64")]
++    if x86() >= X86::Avx512 {
++        #[allow(unsafe_code)]
++        crate::par::chunks_mut(x, 16384, x.len() * 16, |_, c| unsafe { x86::logistic_avx512(c, false) });
++        return;
++    }
+     #[cfg(target_arch = "aarch64")]
+     {
+         logistic_neon(x, false);
+@@ -839,6 +954,12 @@
+     if x.is_empty() {
+         return;
+     }
++    #[cfg(target_arch = "x86_64")]
++    if x86() >= X86::Avx512 {
++        #[allow(unsafe_code)]
++        unsafe { x86::softmax_avx512(x) };
++        return;
++    }
+     #[cfg(target_arch = "aarch64")]
+     #[allow(unsafe_code, clippy::approx_constant)]
+     // SAFETY: NEON is mandatory on aarch64; all accesses are within x's bounds.
+@@ -1327,9 +1448,16 @@
+ /// log(sum(e^v)) of v with its maximum m (the exponentials vectorized, summed in order).
+ #[inline(always)]
+ pub fn log_sum_exp(v: &[f32], m: f32) -> f32 {
+-    let mut e = vec![0f32; v.len()];
+-    vector(#[inline(always)] || e.iter_mut().zip(v).for_each(|(e, x)| *e = exp(x - m)));
+-    m + e.iter().sum::<f32>().ln()
++    #[cfg(target_arch = "x86_64")]
++    if x86() >= X86::Avx512 {
++        #[allow(unsafe_code)]
++        return unsafe { x86::log_sum_exp_avx512(v, m) };
++    }
++    let mut sum = 0.0f32;
++    for &x in v {
++        sum += exp(x - m);
++    }
++    m + sum.ln()
+ }
+ 
+ #[inline(always)]
+@@ -1342,6 +1470,17 @@
+     1.0 - 2.0 / (exp(2.0 * x) + 1.0)
+ }
+ 
++/// `out[i] = tanh(a[i] + b[i])`, vectorized on AVX-512.
++pub fn tanh_add_into(out: &mut [f32], a: &[f32], b: &[f32]) {
++    #[cfg(target_arch = "x86_64")]
++    if x86() >= X86::Avx512 {
++        #[allow(unsafe_code)]
++        unsafe { x86::tanh_add_avx512(out, a, b) };
++        return;
++    }
++    vector(#[inline(always)] || out.iter_mut().zip(a).zip(b).for_each(|((v, &e), &o)| *v = tanh(e + o)));
++}
++
+ // ---------------------------------------------------------------------------------------------- integer weights
+ //
+ // `Quant`: weights as int4 (two per byte, as in the file) or int8 codes with one f32 scale per `group` weights of a row,
+@@ -1781,10 +1920,23 @@
+     fn gemm_x86(&self, a: &[f32], m: usize, bias: Option<&[f32]>, out: &mut [f32]) {
+         let (n, k, g) = (self.n, self.k, self.group);
+         let np = n.div_ceil(8);
+-        let mut init = vec![0f32; np * 8];
+-        if let Some(b) = bias {
+-            init[..n].copy_from_slice(&b[..n]);
+-        }
++        static ZERO_INIT: [f32; 4096] = [0.0; 4096];
++        let mut stack_init = [0f32; 4096];
++        let mut heap_init = Vec::new();
++        let init: &[f32] = match bias {
++            None if np * 8 <= ZERO_INIT.len() => &ZERO_INIT[..np * 8],
++            Some(b) if np * 8 <= stack_init.len() => {
++                stack_init[..n].copy_from_slice(&b[..n]);
++                &stack_init[..np * 8]
++            }
++            _ => {
++                heap_init.resize(np * 8, 0.0);
++                if let Some(b) = bias {
++                    heap_init[..n].copy_from_slice(&b[..n]);
++                }
++                &heap_init
++            }
++        };
+         let work = m * n * k;
+         let kern = int_x86();
+         const MBX: usize = 32; // rows per cache block
+@@ -1792,7 +1944,10 @@
+         let threads = crate::par::threads();
+         if threads > 1 && m.div_ceil(mb) < 2 * threads && np >= 2 * threads && work >= crate::par::MIN_WORK {
+             let act = ActX::new(a, m, k, g);
+-            let pg = np.div_ceil(4 * threads);
++            let mut pg = np.div_ceil(4 * threads);
++            if kern == IntX86::Avx512Vnni && pg > 1 && pg % 2 == 1 {
++                pg += 1;
++            }
+             assert!(out.len() >= m * n);
+             // every task writes its own columns of out
+             struct Out(*mut f32);
+@@ -4259,7 +4414,7 @@
+         return out;
+     }
+     let kp = Packed::from_strided_rows(k, tk, dh, k_stride, col0);
+-    gemm(q, rows, &kp, None)
++    gemm_fast(q, rows, &kp, None)
+ }
+ 
+ /// Dynamic INT8 attention W * V (rows x tk) * (tk x dh) -> (rows x dh) on integer paths (aarch64 dotprod/i8mm),
+@@ -4343,7 +4498,7 @@
+         return out;
+     }
+     let vp = Packed::from_strided_cols(v, tk, dh, v_stride, col0);
+-    gemm(att, rows, &vp, None)
++    gemm_fast(att, rows, &vp, None)
+ }
+ 
+ pub enum Weight {
+@@ -4370,7 +4525,7 @@
+     /// x: m rows of k.
+     pub fn apply(&self, x: &[f32], m: usize) -> Vec<f32> {
+         match &self.w {
+-            Weight::F32(p) => gemm(x, m, p, self.b.as_deref()),
++            Weight::F32(p) => gemm_fast(x, m, p, self.b.as_deref()),
+             Weight::Int(q) => q.gemm(x, m, self.b.as_deref()),
+             Weight::I8(q) => q.gemm(x, m, self.b.as_deref()),
+         }
+@@ -4539,6 +4694,422 @@
+     use super::NR;
+     use core::arch::x86_64::*;
+ 
++
++    /// Fast AVX-512 2^t polynomial for 16 lanes (matches NEON minimax polynomial, max rel err < 1e-6).
++    #[inline(always)]
++    unsafe fn exp2_avx512(t: __m512) -> __m512 {
++        unsafe {
++            let i = _mm512_roundscale_ps::<0x09>(t); // floor (TO_NEG_INF | NO_EXC)
++            let fr = _mm512_sub_ps(t, i);
++            let mut p = _mm512_set1_ps(0.001_333_355);
++            p = _mm512_fmadd_ps(p, fr, _mm512_set1_ps(0.009_618_129));
++            p = _mm512_fmadd_ps(p, fr, _mm512_set1_ps(0.055_504_11));
++            p = _mm512_fmadd_ps(p, fr, _mm512_set1_ps(0.240_226_5));
++            p = _mm512_fmadd_ps(p, fr, _mm512_set1_ps(0.693_147_2));
++            p = _mm512_fmadd_ps(p, fr, _mm512_set1_ps(1.0));
++            let pow2 = _mm512_castsi512_ps(_mm512_slli_epi32::<23>(_mm512_add_epi32(_mm512_cvtps_epi32(i), _mm512_set1_epi32(127))));
++            _mm512_mul_ps(pow2, p)
++        }
++    }
++
++    /// AVX-512 `swash`/`swoosh`: a * softplus(b * x - shift) - 0.08 * x - c, in place.
++    #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,fma")]
++    #[allow(clippy::approx_constant)]
++    pub unsafe fn swoosh_affine_avx512(x: &mut [f32], a: f32, b: f32, shift: f32, c: f32) {
++        unsafe {
++            let v_a = _mm512_set1_ps(a);
++            let v_b = _mm512_set1_ps(b);
++            let v_nshift = _mm512_set1_ps(-shift);
++            let v_nc = _mm512_set1_ps(-c);
++            let v_008 = _mm512_set1_ps(0.08);
++            let v_zero = _mm512_setzero_ps();
++            let v_abs_mask = _mm512_set1_epi32(0x7fff_ffff);
++            let v_nlog2e = _mm512_set1_ps(-core::f32::consts::LOG2_E);
++            let v_n126 = _mm512_set1_ps(-126.0);
++
++            let n = x.len();
++            let mut idx = 0;
++            let ptr = x.as_mut_ptr();
++            while idx + 64 <= n {
++                for u in 0..4 {
++                    let p = ptr.add(idx + u * 16);
++                    let v = _mm512_loadu_ps(p);
++                    let y = _mm512_fmadd_ps(v, v_b, v_nshift);
++                    let ay = _mm512_castsi512_ps(_mm512_and_si512(_mm512_castps_si512(y), v_abs_mask));
++                    let t = _mm512_max_ps(_mm512_mul_ps(ay, v_nlog2e), v_n126);
++                    let e = exp2_avx512(t);
++                    let mut q = _mm512_set1_ps(-0.006_452_612_6);
++                    q = _mm512_fmadd_ps(q, e, _mm512_set1_ps(0.036_084_52));
++                    q = _mm512_fmadd_ps(q, e, _mm512_set1_ps(-0.095_322_49));
++                    q = _mm512_fmadd_ps(q, e, _mm512_set1_ps(0.167_647_85));
++                    q = _mm512_fmadd_ps(q, e, _mm512_set1_ps(-0.240_730_76));
++                    q = _mm512_fmadd_ps(q, e, _mm512_set1_ps(0.331_798_26));
++                    q = _mm512_fmadd_ps(q, e, _mm512_set1_ps(-0.499_874_06));
++                    q = _mm512_fmadd_ps(q, e, _mm512_set1_ps(0.999_996_4));
++                    let sp = _mm512_fmadd_ps(e, q, _mm512_max_ps(y, v_zero));
++                    let out = _mm512_fnmadd_ps(v_008, v, _mm512_fmadd_ps(v_a, sp, v_nc));
++                    _mm512_storeu_ps(p, out);
++                }
++                idx += 64;
++            }
++            while idx + 16 <= n {
++                let p = ptr.add(idx);
++                let v = _mm512_loadu_ps(p);
++                let y = _mm512_fmadd_ps(v, v_b, v_nshift);
++                let ay = _mm512_castsi512_ps(_mm512_and_si512(_mm512_castps_si512(y), v_abs_mask));
++                let t = _mm512_max_ps(_mm512_mul_ps(ay, v_nlog2e), v_n126);
++                let e = exp2_avx512(t);
++                let mut q = _mm512_set1_ps(-0.006_452_612_6);
++                q = _mm512_fmadd_ps(q, e, _mm512_set1_ps(0.036_084_52));
++                q = _mm512_fmadd_ps(q, e, _mm512_set1_ps(-0.095_322_49));
++                q = _mm512_fmadd_ps(q, e, _mm512_set1_ps(0.167_647_85));
++                q = _mm512_fmadd_ps(q, e, _mm512_set1_ps(-0.240_730_76));
++                q = _mm512_fmadd_ps(q, e, _mm512_set1_ps(0.331_798_26));
++                q = _mm512_fmadd_ps(q, e, _mm512_set1_ps(-0.499_874_06));
++                q = _mm512_fmadd_ps(q, e, _mm512_set1_ps(0.999_996_4));
++                let sp = _mm512_fmadd_ps(e, q, _mm512_max_ps(y, v_zero));
++                let out = _mm512_fnmadd_ps(v_008, v, _mm512_fmadd_ps(v_a, sp, v_nc));
++                _mm512_storeu_ps(p, out);
++                idx += 16;
++            }
++            for v in &mut x[idx..] {
++                let y = b * *v - shift;
++                let sp = y.max(0.0) + super::ln(1.0 + super::exp(-y.abs()));
++                *v = a * sp - 0.08 * *v - c;
++            }
++        }
++    }
++
++    /// AVX-512 `sigmoid` (`mul_x = false`) or `silu` (`mul_x = true`), in place.
++    #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,fma")]
++    #[allow(clippy::approx_constant)]
++    pub unsafe fn logistic_avx512(x: &mut [f32], mul_x: bool) {
++        unsafe {
++            let v_nlog2e = _mm512_set1_ps(-core::f32::consts::LOG2_E);
++            let v_126 = _mm512_set1_ps(126.0);
++            let v_n126 = _mm512_set1_ps(-126.0);
++            let v_one = _mm512_set1_ps(1.0);
++            let n = x.len();
++            let mut idx = 0;
++            let ptr = x.as_mut_ptr();
++            while idx + 64 <= n {
++                let v0 = _mm512_loadu_ps(ptr.add(idx));
++                let v1 = _mm512_loadu_ps(ptr.add(idx + 16));
++                let v2 = _mm512_loadu_ps(ptr.add(idx + 32));
++                let v3 = _mm512_loadu_ps(ptr.add(idx + 48));
++                let e0 = exp2_avx512(_mm512_max_ps(_mm512_min_ps(_mm512_mul_ps(v0, v_nlog2e), v_126), v_n126));
++                let e1 = exp2_avx512(_mm512_max_ps(_mm512_min_ps(_mm512_mul_ps(v1, v_nlog2e), v_126), v_n126));
++                let e2 = exp2_avx512(_mm512_max_ps(_mm512_min_ps(_mm512_mul_ps(v2, v_nlog2e), v_126), v_n126));
++                let e3 = exp2_avx512(_mm512_max_ps(_mm512_min_ps(_mm512_mul_ps(v3, v_nlog2e), v_126), v_n126));
++                let (n0, n1, n2, n3) = if mul_x { (v0, v1, v2, v3) } else { (v_one, v_one, v_one, v_one) };
++                _mm512_storeu_ps(ptr.add(idx), _mm512_div_ps(n0, _mm512_add_ps(v_one, e0)));
++                _mm512_storeu_ps(ptr.add(idx + 16), _mm512_div_ps(n1, _mm512_add_ps(v_one, e1)));
++                _mm512_storeu_ps(ptr.add(idx + 32), _mm512_div_ps(n2, _mm512_add_ps(v_one, e2)));
++                _mm512_storeu_ps(ptr.add(idx + 48), _mm512_div_ps(n3, _mm512_add_ps(v_one, e3)));
++                idx += 64;
++            }
++            while idx + 16 <= n {
++                let v = _mm512_loadu_ps(ptr.add(idx));
++                let e = exp2_avx512(_mm512_max_ps(_mm512_min_ps(_mm512_mul_ps(v, v_nlog2e), v_126), v_n126));
++                let num = if mul_x { v } else { v_one };
++                _mm512_storeu_ps(ptr.add(idx), _mm512_div_ps(num, _mm512_add_ps(v_one, e)));
++                idx += 16;
++            }
++            for v in &mut x[idx..] {
++                let s = super::sigmoid(*v);
++                *v = if mul_x { *v * s } else { s };
++            }
++        }
++    }
++
++    /// AVX-512 in-place softmax.
++    #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,fma")]
++    #[allow(clippy::approx_constant)]
++    pub unsafe fn softmax_avx512(x: &mut [f32]) {
++        unsafe {
++            let n = x.len();
++            if n == 0 {
++                return;
++            }
++            let ptr = x.as_mut_ptr();
++            let mut m0 = _mm512_set1_ps(f32::MIN);
++            let mut m1 = m0;
++            let mut idx = 0;
++            while idx + 32 <= n {
++                m0 = _mm512_max_ps(m0, _mm512_loadu_ps(ptr.add(idx)));
++                m1 = _mm512_max_ps(m1, _mm512_loadu_ps(ptr.add(idx + 16)));
++                idx += 32;
++            }
++            if idx + 16 <= n {
++                m0 = _mm512_max_ps(m0, _mm512_loadu_ps(ptr.add(idx)));
++                idx += 16;
++            }
++            let mut max = _mm512_reduce_max_ps(_mm512_max_ps(m0, m1));
++            for &v in &x[idx..] {
++                if v > max {
++                    max = v;
++                }
++            }
++            let v_max = _mm512_set1_ps(max);
++            let v_log2e = _mm512_set1_ps(core::f32::consts::LOG2_E);
++            let v_n126 = _mm512_set1_ps(-126.0);
++            let mut s0 = _mm512_setzero_ps();
++            let mut s1 = s0;
++            idx = 0;
++            while idx + 32 <= n {
++                let t0 = _mm512_max_ps(_mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(ptr.add(idx)), v_max), v_log2e), v_n126);
++                let t1 = _mm512_max_ps(_mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(ptr.add(idx + 16)), v_max), v_log2e), v_n126);
++                let e0 = exp2_avx512(t0);
++                let e1 = exp2_avx512(t1);
++                _mm512_storeu_ps(ptr.add(idx), e0);
++                _mm512_storeu_ps(ptr.add(idx + 16), e1);
++                s0 = _mm512_add_ps(s0, e0);
++                s1 = _mm512_add_ps(s1, e1);
++                idx += 32;
++            }
++            if idx + 16 <= n {
++                let t0 = _mm512_max_ps(_mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(ptr.add(idx)), v_max), v_log2e), v_n126);
++                let e0 = exp2_avx512(t0);
++                _mm512_storeu_ps(ptr.add(idx), e0);
++                s0 = _mm512_add_ps(s0, e0);
++                idx += 16;
++            }
++            let mut sum = _mm512_reduce_add_ps(_mm512_add_ps(s0, s1));
++            for v in &mut x[idx..] {
++                let e = super::exp(*v - max);
++                *v = e;
++                sum += e;
++            }
++            let inv = 1.0 / sum;
++            let v_inv = _mm512_set1_ps(inv);
++            idx = 0;
++            while idx + 32 <= n {
++                _mm512_storeu_ps(ptr.add(idx), _mm512_mul_ps(_mm512_loadu_ps(ptr.add(idx)), v_inv));
++                _mm512_storeu_ps(ptr.add(idx + 16), _mm512_mul_ps(_mm512_loadu_ps(ptr.add(idx + 16)), v_inv));
++                idx += 32;
++            }
++            if idx + 16 <= n {
++                _mm512_storeu_ps(ptr.add(idx), _mm512_mul_ps(_mm512_loadu_ps(ptr.add(idx)), v_inv));
++                idx += 16;
++            }
++            for v in &mut x[idx..] {
++                *v *= inv;
++            }
++        }
++    }
++
++    /// AVX-512 zero-allocation `log(sum(exp(v - m))) + m`.
++    #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,fma")]
++    #[allow(clippy::approx_constant)]
++    pub unsafe fn log_sum_exp_avx512(v: &[f32], m: f32) -> f32 {
++        unsafe {
++            let n = v.len();
++            let ptr = v.as_ptr();
++            let v_max = _mm512_set1_ps(m);
++            let v_log2e = _mm512_set1_ps(core::f32::consts::LOG2_E);
++            let v_n126 = _mm512_set1_ps(-126.0);
++            let mut s0 = _mm512_setzero_ps();
++            let mut s1 = s0;
++            let mut idx = 0;
++            while idx + 32 <= n {
++                let t0 = _mm512_max_ps(_mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(ptr.add(idx)), v_max), v_log2e), v_n126);
++                let t1 = _mm512_max_ps(_mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(ptr.add(idx + 16)), v_max), v_log2e), v_n126);
++                s0 = _mm512_add_ps(s0, exp2_avx512(t0));
++                s1 = _mm512_add_ps(s1, exp2_avx512(t1));
++                idx += 32;
++            }
++            if idx + 16 <= n {
++                let t0 = _mm512_max_ps(_mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(ptr.add(idx)), v_max), v_log2e), v_n126);
++                s0 = _mm512_add_ps(s0, exp2_avx512(t0));
++                idx += 16;
++            }
++            let mut sum = _mm512_reduce_add_ps(_mm512_add_ps(s0, s1));
++            for &x in &v[idx..] {
++                sum += super::exp(x - m);
++            }
++            m + super::ln(sum)
++        }
++    }
++
++
++    /// AVX-512 `out[i] = tanh(a[i] + b[i])` using `exp2_avx512`.
++    #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,fma")]
++    #[allow(clippy::approx_constant)]
++    pub unsafe fn tanh_add_avx512(out: &mut [f32], a: &[f32], b: &[f32]) {
++        let n = out.len();
++        assert!(a.len() >= n && b.len() >= n);
++        unsafe {
++            let v_2log2e = _mm512_set1_ps(2.0 * core::f32::consts::LOG2_E);
++            let v_126 = _mm512_set1_ps(126.0);
++            let v_n126 = _mm512_set1_ps(-126.0);
++            let v_one = _mm512_set1_ps(1.0);
++            let v_two = _mm512_set1_ps(2.0);
++            let (op, ap, bp) = (out.as_mut_ptr(), a.as_ptr(), b.as_ptr());
++            let mut idx = 0;
++            while idx + 64 <= n {
++                for u in 0..4 {
++                    let off = idx + u * 16;
++                    let x = _mm512_add_ps(_mm512_loadu_ps(ap.add(off)), _mm512_loadu_ps(bp.add(off)));
++                    let t = _mm512_max_ps(_mm512_min_ps(_mm512_mul_ps(x, v_2log2e), v_126), v_n126);
++                    let e = exp2_avx512(t);
++                    let r = _mm512_sub_ps(v_one, _mm512_div_ps(v_two, _mm512_add_ps(e, v_one)));
++                    _mm512_storeu_ps(op.add(off), r);
++                }
++                idx += 64;
++            }
++            while idx + 16 <= n {
++                let x = _mm512_add_ps(_mm512_loadu_ps(ap.add(idx)), _mm512_loadu_ps(bp.add(idx)));
++                let t = _mm512_max_ps(_mm512_min_ps(_mm512_mul_ps(x, v_2log2e), v_126), v_n126);
++                let e = exp2_avx512(t);
++                let r = _mm512_sub_ps(v_one, _mm512_div_ps(v_two, _mm512_add_ps(e, v_one)));
++                _mm512_storeu_ps(op.add(idx), r);
++                idx += 16;
++            }
++            for i in idx..n {
++                out[i] = super::tanh(a[i] + b[i]);
++            }
++        }
++    }
++
++    /// AVX-512 FMA direct-store 1-panel (R x 16) FP32 micro-kernel.
++    #[inline(always)]
++    unsafe fn kernel_avx512_fma<const R: usize>(
++        a: *const f32,
++        k: usize,
++        panel: *const f32,
++        init: *const f32,
++        out: *mut f32,
++        stride: usize,
++        mask: __mmask16,
++    ) {
++        unsafe {
++            let mut acc = [_mm512_loadu_ps(init); R];
++            for p in 0..k {
++                let b = _mm512_loadu_ps(panel.add(p * NR));
++                for r in 0..R {
++                    acc[r] = _mm512_fmadd_ps(_mm512_set1_ps(*a.add(r * k + p)), b, acc[r]);
++                }
++            }
++            if mask == 0xffff {
++                for r in 0..R {
++                    _mm512_storeu_ps(out.add(r * stride), acc[r]);
++                }
++            } else {
++                for r in 0..R {
++                    _mm512_mask_storeu_ps(out.add(r * stride), mask, acc[r]);
++                }
++            }
++        }
++    }
++
++    /// AVX-512 FMA direct-store 2-panel (R x 32) FP32 micro-kernel: halves `a` loads and doubles FMA ILP.
++    #[inline(always)]
++    unsafe fn kernel_avx512_fma_x2<const R: usize>(
++        a: *const f32,
++        k: usize,
++        p0: *const f32,
++        p1: *const f32,
++        i0: *const f32,
++        i1: *const f32,
++        out: *mut f32,
++        stride: usize,
++        mask1: __mmask16,
++    ) {
++        unsafe {
++            let mut a0 = [_mm512_loadu_ps(i0); R];
++            let mut a1 = [_mm512_loadu_ps(i1); R];
++            for p in 0..k {
++                let b0 = _mm512_loadu_ps(p0.add(p * NR));
++                let b1 = _mm512_loadu_ps(p1.add(p * NR));
++                for r in 0..R {
++                    let av = _mm512_set1_ps(*a.add(r * k + p));
++                    a0[r] = _mm512_fmadd_ps(av, b0, a0[r]);
++                    a1[r] = _mm512_fmadd_ps(av, b1, a1[r]);
++                }
++            }
++            if mask1 == 0xffff {
++                for r in 0..R {
++                    _mm512_storeu_ps(out.add(r * stride), a0[r]);
++                    _mm512_storeu_ps(out.add(r * stride + NR), a1[r]);
++                }
++            } else {
++                for r in 0..R {
++                    _mm512_storeu_ps(out.add(r * stride), a0[r]);
++                    _mm512_mask_storeu_ps(out.add(r * stride + NR), mask1, a1[r]);
++                }
++            }
++        }
++    }
++
++    #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,fma")]
++    pub unsafe fn rows_avx512_fma(a: &[f32], k: usize, panel: &[f32], init: &[f32; NR], out: &mut [f32], stride: usize, cols: usize) {
++        let m = a.len() / k;
++        assert!(panel.len() >= k * NR && cols <= NR && (m == 0 || out.len() >= (m - 1) * stride + cols));
++        let mask = ((1u32 << cols) - 1) as __mmask16;
++        let mut i = 0;
++        while i < m {
++            let rows = (m - i).min(12);
++            unsafe {
++                let ap = a.as_ptr().add(i * k);
++                let op = out.as_mut_ptr().add(i * stride);
++                match rows {
++                    12 => kernel_avx512_fma::<12>(ap, k, panel.as_ptr(), init.as_ptr(), op, stride, mask),
++                    11 => kernel_avx512_fma::<11>(ap, k, panel.as_ptr(), init.as_ptr(), op, stride, mask),
++                    10 => kernel_avx512_fma::<10>(ap, k, panel.as_ptr(), init.as_ptr(), op, stride, mask),
++                    9 => kernel_avx512_fma::<9>(ap, k, panel.as_ptr(), init.as_ptr(), op, stride, mask),
++                    8 => kernel_avx512_fma::<8>(ap, k, panel.as_ptr(), init.as_ptr(), op, stride, mask),
++                    7 => kernel_avx512_fma::<7>(ap, k, panel.as_ptr(), init.as_ptr(), op, stride, mask),
++                    6 => kernel_avx512_fma::<6>(ap, k, panel.as_ptr(), init.as_ptr(), op, stride, mask),
++                    5 => kernel_avx512_fma::<5>(ap, k, panel.as_ptr(), init.as_ptr(), op, stride, mask),
++                    4 => kernel_avx512_fma::<4>(ap, k, panel.as_ptr(), init.as_ptr(), op, stride, mask),
++                    3 => kernel_avx512_fma::<3>(ap, k, panel.as_ptr(), init.as_ptr(), op, stride, mask),
++                    2 => kernel_avx512_fma::<2>(ap, k, panel.as_ptr(), init.as_ptr(), op, stride, mask),
++                    1 => kernel_avx512_fma::<1>(ap, k, panel.as_ptr(), init.as_ptr(), op, stride, mask),
++                    _ => unreachable!(),
++                }
++            }
++            i += rows;
++        }
++    }
++
++    #[target_feature(enable = "avx512f,avx512bw,avx512dq,avx512vl,avx2,fma")]
++    #[allow(clippy::too_many_arguments)]
++    pub unsafe fn rows_avx512_fma_x2(
++        a: &[f32],
++        k: usize,
++        p0: &[f32],
++        p1: &[f32],
++        i0: &[f32; NR],
++        i1: &[f32; NR],
++        out: &mut [f32],
++        stride: usize,
++        cols1: usize,
++    ) {
++        let m = a.len() / k;
++        assert!(p0.len() >= k * NR && p1.len() >= k * NR && cols1 <= NR && (m == 0 || out.len() >= (m - 1) * stride + NR + cols1));
++        let mask1 = ((1u32 << cols1) - 1) as __mmask16;
++        let mut i = 0;
++        while i < m {
++            let rows = (m - i).min(8);
++            unsafe {
++                let ap = a.as_ptr().add(i * k);
++                let op = out.as_mut_ptr().add(i * stride);
++                match rows {
++                    8 => kernel_avx512_fma_x2::<8>(ap, k, p0.as_ptr(), p1.as_ptr(), i0.as_ptr(), i1.as_ptr(), op, stride, mask1),
++                    7 => kernel_avx512_fma_x2::<7>(ap, k, p0.as_ptr(), p1.as_ptr(), i0.as_ptr(), i1.as_ptr(), op, stride, mask1),
++                    6 => kernel_avx512_fma_x2::<6>(ap, k, p0.as_ptr(), p1.as_ptr(), i0.as_ptr(), i1.as_ptr(), op, stride, mask1),
++                    5 => kernel_avx512_fma_x2::<5>(ap, k, p0.as_ptr(), p1.as_ptr(), i0.as_ptr(), i1.as_ptr(), op, stride, mask1),
++                    4 => kernel_avx512_fma_x2::<4>(ap, k, p0.as_ptr(), p1.as_ptr(), i0.as_ptr(), i1.as_ptr(), op, stride, mask1),
++                    3 => kernel_avx512_fma_x2::<3>(ap, k, p0.as_ptr(), p1.as_ptr(), i0.as_ptr(), i1.as_ptr(), op, stride, mask1),
++                    2 => kernel_avx512_fma_x2::<2>(ap, k, p0.as_ptr(), p1.as_ptr(), i0.as_ptr(), i1.as_ptr(), op, stride, mask1),
++                    1 => kernel_avx512_fma_x2::<1>(ap, k, p0.as_ptr(), p1.as_ptr(), i0.as_ptr(), i1.as_ptr(), op, stride, mask1),
++                    _ => unreachable!(),
++                }
++            }
++            i += rows;
++        }
++    }
++
+     /// `kernel` on AVX: R rows x 16 columns in 2R ymm accumulators; product, then sum (not fused): the same bits.
+     #[inline(always)]
+     unsafe fn kernel_avx<const R: usize>(a: *const f32, k: usize, panel: *const f32, init: &[f32; NR], out: &mut [[f32; NR]]) {
+@@ -5917,4 +6488,65 @@
+             }
+         }
+     }
++
++    #[cfg(target_arch = "x86_64")]
++    #[test]
++    fn avx512_math_accuracy() {
++        if x86() < X86::Avx512 {
++            return;
++        }
++        for &n in &[0usize, 1, 7, 16, 17, 63, 64, 129, 513] {
++            let src: Vec<f32> = (0..n).map(|i| -20.0 + 40.0 * (i as f32) / (n.max(1) as f32)).collect();
++            // 1. swash
++            let mut got = src.clone();
++            swash_inplace(&mut got);
++            let mut max_err = 0.0f32;
++            for (&x, &g) in src.iter().zip(&got) {
++                let y = 4.0 * x - 1.0;
++                let sp = y.max(0.0) + ln(1.0 + exp(-y.abs()));
++                let want = 0.25 * sp - 0.08 * x - 0.078_315_42;
++                max_err = max_err.max((g - want).abs());
++            }
++            assert!(max_err < 2e-5, "swash n={n} max_err={max_err}");
++
++            // 2. silu
++            let mut got = src.clone();
++            silu_inplace(&mut got);
++            let mut max_err = 0.0f32;
++            for (&x, &g) in src.iter().zip(&got) {
++                let want = x * sigmoid(x);
++                max_err = max_err.max((g - want).abs());
++            }
++            assert!(max_err < 2e-5, "silu n={n} max_err={max_err}");
++
++            // 3. sigmoid
++            let mut got = src.clone();
++            sigmoid_inplace(&mut got);
++            let mut max_err = 0.0f32;
++            for (&x, &g) in src.iter().zip(&got) {
++                let want = sigmoid(x);
++                max_err = max_err.max((g - want).abs());
++            }
++            assert!(max_err < 2e-5, "sigmoid n={n} max_err={max_err}");
++
++            // 4. softmax & log_sum_exp
++            if n > 0 {
++                let mut got = src.clone();
++                softmax_inplace(&mut got);
++                let max = src.iter().cloned().fold(f32::MIN, f32::max);
++                let exps: Vec<f32> = src.iter().map(|&x| exp(x - max)).collect();
++                let sum: f32 = exps.iter().sum();
++                let mut max_err = 0.0f32;
++                for (&e, &g) in exps.iter().zip(&got) {
++                    max_err = max_err.max((g - e / sum).abs());
++                }
++                assert!(max_err < 2e-5, "softmax n={n} max_err={max_err}");
++
++                let lse_got = log_sum_exp(&src, max);
++                let lse_want = max + sum.ln();
++                assert!((lse_got - lse_want).abs() < 2e-5, "lse n={n} diff={}", (lse_got - lse_want).abs());
++            }
++        }
++    }
++
+ }
+diff -ruN '--exclude=target' '--exclude=.git' '--exclude=prof.rs' a/src/model.rs b/src/model.rs
+--- a/src/model.rs	2026-12-31 10:59:54.340538847 +0100
++++ b/src/model.rs	2026-12-31 21:15:25.718421927 +0100
+@@ -1984,7 +1984,7 @@
+             let at = h.len();
+             h.resize(at + jd, 0.0);
+             let (hr, e) = (&mut h[at..], &ep[i * jd..(i + 1) * jd]);
+-            crate::kernels::vector(#[inline(always)] || hr.iter_mut().zip(e).zip(&dec.out).for_each(|((v, e), o)| *v = tanh(e + o)));
++            crate::kernels::tanh_add_into(hr, e, &dec.out);
+         }
+         h
+     }
+@@ -2014,11 +2014,25 @@
+         let c = self.context;
+         let k2 = c2.k2;
+         let k1 = c + 1 - k2;
+-        let mut rows = vec![0.0f32; c * d];
++        let mut rows_stack = [0.0f32; 4096];
++        let mut rows_heap = Vec::new();
++        let rows: &mut [f32] = if c * d <= rows_stack.len() {
++            &mut rows_stack[..c * d]
++        } else {
++            rows_heap.resize(c * d, 0.0);
++            &mut rows_heap
++        };
+         for (idx, &tok) in ctx[ctx.len() - c..].iter().enumerate() {
+             self.dec_emb.row_into(tok, &mut rows[idx * d..(idx + 1) * d]);
+         }
+-        let mut h1 = vec![0.0f32; k2 * d];
++        let mut h1_stack = [0.0f32; 4096];
++        let mut h1_heap = Vec::new();
++        let h1: &mut [f32] = if k2 * d <= h1_stack.len() {
++            &mut h1_stack[..k2 * d]
++        } else {
++            h1_heap.resize(k2 * d, 0.0);
++            &mut h1_heap
++        };
+         if d % 4 == 0 {
+             for t in 0..k2 {
+                 crate::kernels::dec_conv_g4(&self.dec_conv, &rows[t * d..(t + k1) * d], d, k1, &mut h1[t * d..(t + 1) * d]);
+@@ -2449,6 +2463,9 @@
+     /// Second pass + P(the speaker has finished) from the end-of-turn head (None if the file has no head): the last
+     /// HEAD_K encoder frames and the decoder output after the last text tokens (<eou>, id 12, skipped).
+     pub fn full_head(&self, audio: &[f32], lang: usize) -> (Vec<Token>, Option<f32>) {
++        if self.head.is_none() {
++            return (Vec::new(), None);
++        }
+         match self.encode_audio(audio, lang) {
+             Some((enc, te)) => self.head_on(&enc, te, lang),
+             None => (Vec::new(), None),
+diff -ruN '--exclude=target' '--exclude=.git' '--exclude=prof.rs' a/src/pool.rs b/src/pool.rs
+--- a/src/pool.rs	2026-12-31 10:59:54.340538847 +0100
++++ b/src/pool.rs	2026-12-31 20:57:46.470622076 +0100
+@@ -58,86 +58,86 @@
+ 
+ #[cfg(feature = "std")]
+ mod imp {
+-    use std::sync::Mutex;
++    use std::cell::RefCell;
+ 
+     /// Smaller buffers are the allocator's business (values).
+     const MIN: usize = 4096;
+-    /// Values kept at most (12 MiB).
++    /// Values kept at most per thread (12 MiB).
+     const CAP: usize = 3 << 20;
+ 
+     struct Pool {
+         free: Vec<Vec<f32>>,
+-        kept: usize, // sum of their capacities
++        kept: usize,
+         free_i8: Vec<Vec<i8>>,
+         kept_i8: usize,
+     }
+ 
+-    static POOL: Mutex<Pool> = Mutex::new(Pool { free: Vec::new(), kept: 0, free_i8: Vec::new(), kept_i8: 0 });
+-
+-    fn lock() -> std::sync::MutexGuard<'static, Pool> {
+-        POOL.lock().unwrap_or_else(|e| e.into_inner())
++    thread_local! {
++        static POOL: RefCell<Pool> = const { RefCell::new(Pool { free: Vec::new(), kept: 0, free_i8: Vec::new(), kept_i8: 0 }) };
+     }
+ 
+-    /// The smallest kept buffer that holds n values (and at most 2n: a big one is not spent on a small need).
+     pub fn take(n: usize) -> Option<Vec<f32>> {
+         if n < MIN {
+             return None;
+         }
+-        let mut p = lock();
+-        let i = (0..p.free.len()).filter(|&i| (n..=2 * n).contains(&p.free[i].capacity())).min_by_key(|&i| p.free[i].capacity())?;
+-        let v = p.free.swap_remove(i);
+-        p.kept -= v.capacity();
+-        Some(v)
++        POOL.with(|cell| {
++            let mut p = cell.borrow_mut();
++            let i = (0..p.free.len()).filter(|&i| (n..=2 * n).contains(&p.free[i].capacity())).min_by_key(|&i| p.free[i].capacity())?;
++            let v = p.free.swap_remove(i);
++            p.kept -= v.capacity();
++            Some(v)
++        })
+     }
+ 
+-    /// A buffer no longer needed.
+     pub fn give(v: Vec<f32>) {
+         let c = v.capacity();
+         if c < MIN {
+             return;
+         }
+-        let mut p = lock();
+-        if p.kept + c <= CAP {
+-            p.kept += c;
+-            p.free.push(v);
+-        }
++        POOL.with(|cell| {
++            let mut p = cell.borrow_mut();
++            if p.kept + c <= CAP {
++                p.kept += c;
++                p.free.push(v);
++            }
++        });
+     }
+ 
+-    /// The smallest kept `i8` buffer that holds n values (and at most 2n).
+     pub fn take_i8(n: usize) -> Option<Vec<i8>> {
+         if n < MIN {
+             return None;
+         }
+-        let mut p = lock();
+-        let i = (0..p.free_i8.len()).filter(|&i| (n..=2 * n).contains(&p.free_i8[i].capacity())).min_by_key(|&i| p.free_i8[i].capacity())?;
+-        let v = p.free_i8.swap_remove(i);
+-        p.kept_i8 -= v.capacity();
+-        Some(v)
++        POOL.with(|cell| {
++            let mut p = cell.borrow_mut();
++            let i = (0..p.free_i8.len()).filter(|&i| (n..=2 * n).contains(&p.free_i8[i].capacity())).min_by_key(|&i| p.free_i8[i].capacity())?;
++            let v = p.free_i8.swap_remove(i);
++            p.kept_i8 -= v.capacity();
++            Some(v)
++        })
+     }
+ 
+-    /// An `i8` buffer no longer needed.
+     pub fn give_i8(v: Vec<i8>) {
+         let c = v.capacity();
+         if c < MIN {
+             return;
+         }
+-        let mut p = lock();
+-        if p.kept_i8 + c <= CAP {
+-            p.kept_i8 += c;
+-            p.free_i8.push(v);
+-        }
++        POOL.with(|cell| {
++            let mut p = cell.borrow_mut();
++            if p.kept_i8 + c <= CAP {
++                p.kept_i8 += c;
++                p.free_i8.push(v);
++            }
++        });
+     }
+ 
+-    /// Frees every kept buffer.
+     pub fn clear() {
+-        let (free, free_i8) = {
+-            let mut p = lock();
++        POOL.with(|cell| {
++            let mut p = cell.borrow_mut();
+             p.kept = 0;
+             p.kept_i8 = 0;
+-            (core::mem::take(&mut p.free), core::mem::take(&mut p.free_i8))
+-        };
+-        drop(free);
+-        drop(free_i8);
++            p.free.clear();
++            p.free_i8.clear();
++        });
+     }
+ }
+ 
+diff -ruN '--exclude=target' '--exclude=.git' '--exclude=prof.rs' a/src/vad.rs b/src/vad.rs
+--- a/src/vad.rs	2026-12-31 10:59:54.340538847 +0100
++++ b/src/vad.rs	2026-12-31 21:24:42.060750971 +0100
+@@ -130,6 +130,95 @@
+         let z: f32 = st.h.iter().zip(&self.out_w).map(|(h, w)| h.max(0.0) * w).sum::<f32>() + self.out_b;
+         sigmoid(z)
+     }
++
++    /// Speech probabilities for `n_chunks` contiguous 512-sample chunks (`audio.len() >= n_chunks * CHUNK`).
++    /// Batches the STFT, 4 encoder convs, and LSTM `w_ih` across chunks; only the 128-dim recurrent LSTM cell
++    /// runs sequentially per chunk (mathematically identical to calling `chunk` in a loop).
++    pub fn chunks_batch(&self, st: &mut VadState, audio: &[f32], n_chunks: usize, out: &mut [f32]) {
++        assert!(audio.len() >= n_chunks * CHUNK && out.len() >= n_chunks);
++        const B: usize = 32;
++        let n_pad = CTX + CHUNK + 64;
++        let t_stft = (n_pad - 256) / 128 + 1; // 4
++        let mut a_buf = [0.0f32; CTX + CHUNK + 64];
++        let mut stft_frames = vec![0.0f32; B * t_stft * 256];
++        let mut gh = [0.0f32; 4 * H];
++        let mut done = 0;
++        while done < n_chunks {
++            let nb = (n_chunks - done).min(B);
++            // 1. Build STFT frames for all `nb` chunks
++            for bi in 0..nb {
++                let x = &audio[(done + bi) * CHUNK..(done + bi + 1) * CHUNK];
++                a_buf[..CTX].copy_from_slice(&st.ctx);
++                a_buf[CTX..CTX + CHUNK].copy_from_slice(x);
++                for i in 0..64 {
++                    a_buf[CTX + CHUNK + i] = a_buf[CTX + CHUNK - 2 - i];
++                }
++                st.ctx.copy_from_slice(&x[CHUNK - CTX..]);
++                for f in 0..t_stft {
++                    let dst = &mut stft_frames[(bi * t_stft + f) * 256..(bi * t_stft + f + 1) * 256];
++                    dst.copy_from_slice(&a_buf[f * 128..f * 128 + 256]);
++                }
++            }
++            // 2. One batched STFT GEMM -> magnitudes
++            let spec = crate::kernels::gemm_fast(&stft_frames[..nb * t_stft * 256], nb * t_stft, &self.basis, None);
++            let mut h = crate::pool::any(nb * t_stft * 129);
++            for (fi, r) in spec.chunks_exact(258).enumerate() {
++                let dst = &mut h[fi * 129..(fi + 1) * 129];
++                for k in 0..129 {
++                    dst[k] = (r[k] * r[k] + r[129 + k] * r[129 + k]).sqrt();
++                }
++            }
++            crate::pool::give(spec);
++            // 3. Four batched Conv1d layers (each chunk has independent time boundaries!)
++            let (mut frames, mut ch) = (t_stft, 129);
++            for c in &self.convs {
++                let out_t = (frames - 1) / c.stride + 1;
++                let mut col = crate::pool::zeros(nb * out_t * ch * 3);
++                for bi in 0..nb {
++                    let h_in = &h[bi * frames * ch..(bi + 1) * frames * ch];
++                    let col_b = &mut col[bi * out_t * ch * 3..(bi + 1) * out_t * ch * 3];
++                    for (t, row) in col_b.chunks_exact_mut(ch * 3).enumerate() {
++                        for j in 0..3 {
++                            let src = (t * c.stride + j) as isize - 1;
++                            if src < 0 || src as usize >= frames {
++                                continue;
++                            }
++                            let s = &h_in[src as usize * ch..(src as usize + 1) * ch];
++                            for (i, v) in s.iter().enumerate() {
++                                row[i * 3 + j] = *v;
++                            }
++                        }
++                    }
++                }
++                let next_h = crate::kernels::gemm_fast(&col, nb * out_t, &c.w, Some(&c.b));
++                crate::pool::give(col);
++                crate::pool::give(h);
++                h = next_h;
++                h.iter_mut().for_each(|v| *v = v.max(0.0));
++                (frames, ch) = (out_t, c.w.n);
++            }
++            debug_assert_eq!(frames, 1);
++            debug_assert_eq!(ch, H);
++            // 4. Batched LSTM input projection `w_ih` across all `nb` chunks
++            let gi_all = crate::kernels::gemm_fast(&h[..nb * H], nb, &self.w_ih, Some(&self.b));
++            crate::pool::give(h);
++            // 5. Sequential recurrent LSTM cell per chunk (zero alloc)
++            for bi in 0..nb {
++                let gi = &gi_all[bi * 4 * H..(bi + 1) * 4 * H];
++                crate::kernels::gemm_fast_into(&st.h, 1, &self.w_hh, None, &mut gh);
++                for j in 0..H {
++                    let g = |k: usize| gi[k * H + j] + gh[k * H + j];
++                    let (i, f, c, o) = (sigmoid(g(0)), sigmoid(g(1)), tanh(g(2)), sigmoid(g(3)));
++                    st.c[j] = f * st.c[j] + i * c;
++                    st.h[j] = o * tanh(st.c[j]);
++                }
++                let z: f32 = st.h.iter().zip(&self.out_w).map(|(hv, w)| hv.max(0.0) * w).sum::<f32>() + self.out_b;
++                out[done + bi] = sigmoid(z);
++            }
++            crate::pool::give(gi_all);
++            done += nb;
++        }
++    }
+ }
+ 
+ /// Rows of [channel][tap] for a k=3, pad=1 convolution over time-major input (frames x ch).
+diff -ruN '--exclude=target' '--exclude=.git' '--exclude=prof.rs' a/src/zapformer.rs b/src/zapformer.rs
+--- a/src/zapformer.rs	2026-12-31 10:59:54.340538847 +0100
++++ b/src/zapformer.rs	2026-12-31 21:24:42.060750971 +0100
+@@ -8,7 +8,7 @@
+ 
+ #[cfg(not(feature = "std"))]
+ use crate::compat::{F32Ext, F64Ext};
+-use crate::kernels::{Linear, Packed, Quant, QuantF, Weight, exp, gemm, gemm_attn_qk, gemm_attn_wv, ln, map, sigmoid, sigmoid_inplace};
++use crate::kernels::{Linear, Packed, Quant, QuantF, Weight, gemm_attn_qk, gemm_attn_wv, gemm_fast as gemm, sigmoid_inplace};
+ use crate::model::{Data, R, SHAPE, Tensors};
+ use crate::pool::{any, copy, give, zeros};
+ 
+@@ -16,31 +16,14 @@
+ const C3: usize = 128; // channels out of conv.5 / into ConvNeXt
+ const NUM_FREQS: usize = 64;
+ 
+-#[inline(always)]
+-fn softplus(x: f32) -> f32 {
+-    x.max(0.0) + ln(1.0 + exp(-x.abs()))
+-}
+-
+ /// Swash(x) = 0.25 * softplus(4*x - 1.0) - 0.08 * x - 0.07831542175, in place.
+ fn swash(x: &mut [f32]) {
+-    #[cfg(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128")))]
+-    let x = {
+-        let n = x.len() / 4 * 4;
+-        crate::kernels::swash4(&mut x[..n]);
+-        &mut x[n..]
+-    };
+-    map(x, |v| 0.25 * softplus(4.0 * v - 1.0) - 0.08 * v - 0.078_315_42);
++    crate::kernels::swash_inplace(x);
+ }
+ 
+ /// SiLU(x) = x * sigmoid(x), in place.
+ fn silu(x: &mut [f32]) {
+-    #[cfg(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128")))]
+-    let x = {
+-        let n = x.len() / 4 * 4;
+-        crate::kernels::silu4(&mut x[..n]);
+-        &mut x[n..]
+-    };
+-    map(x, |v| v * sigmoid(v));
++    crate::kernels::silu_inplace(x);
+ }
+ 
+ #[inline(always)]
+@@ -306,9 +289,24 @@
+ 
+ // ---------------------------------------------------------------------------------------------- relpos basis
+ 
++/// Cached angular-frequency basis up to MAX_T lags (exact, computed once).
++#[cfg(feature = "std")]
++fn angular_freq_basis_cached(t: usize) -> Option<&'static [f32]> {
++    const MAX_T: usize = 1024;
++    if t == 0 || t > MAX_T {
++        return None;
++    }
++    static TABLE: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
++    let tbl = TABLE.get_or_init(|| angular_freq_basis_compute(MAX_T));
++    let nf2 = 2 * NUM_FREQS;
++    let lo = (MAX_T - t) * nf2;
++    let hi = (MAX_T + t - 1) * nf2;
++    Some(&tbl[lo..hi])
++}
++
+ /// Triangular angular-frequency basis for relative lags `-(t-1)..=(t-1)`.
+ /// Returns row-major `(2*t - 1) x (2 * NUM_FREQS)` where each row is `[re[0..64], im[0..64]]`.
+-fn angular_freq_basis(t: usize) -> Vec<f32> {
++fn angular_freq_basis_compute(t: usize) -> Vec<f32> {
+     let low = 0.001f64;
+     let lo = low.ln();
+     let hi = (1.0 + low).ln();
+@@ -423,29 +421,68 @@
+         give(xy);
+         sigmoid_inplace(&mut y_gate);
+ 
+-        // Causal depthwise conv1d + causal weighted mean, then multiply by y_gate
++        // Causal depthwise conv1d + causal weighted mean, then multiply by y_gate.
++        // Channels are completely independent, so parallelize across 64-channel blocks.
+         let mut h = any(t * d);
+-        let mut cumsum = vec![0.0f32; d];
+-        for i in 0..t {
+-            let cur = &x_part[i * d..(i + 1) * d];
+-            for c in 0..d {
+-                cumsum[c] += cur[c];
+-            }
+-            let inv_n = 1.0 / (i + 1) as f32;
+-            let dst = &mut h[i * d..(i + 1) * d];
+-            // tap j in 0..k reads time (i + j - left_pad); valid when i + j >= left_pad
+-            let j0 = left_pad.saturating_sub(i);
+-            taps(
+-                dst,
+-                None,
+-                (j0..k).map(|j| {
+-                    let ti = i + j - left_pad;
+-                    (&self.dw_w[j * d..(j + 1) * d], &x_part[ti * d..(ti + 1) * d])
+-                }),
+-            );
+-            let yg = &y_gate[i * d..(i + 1) * d];
+-            for c in 0..d {
+-                dst[c] = (dst[c] + cumsum[c] * inv_n * self.wm_w[c]) * yg[c];
++        let cb: usize = 64;
++        let nblocks = d.div_ceil(cb);
++        let work = t * d * k * 2;
++        if nblocks > 1 && crate::par::threads() > 1 && work >= 65_536 {
++            struct OutPtr(*mut f32);
++            #[allow(unsafe_code)]
++            unsafe impl Sync for OutPtr {}
++            let hp = OutPtr(h.as_mut_ptr());
++            crate::par::map(nblocks, work.max(crate::par::MIN_WORK), |bi| {
++                let c0 = bi * cb;
++                let cw = (d - c0).min(cb);
++                let mut cumsum = [0.0f32; 64];
++                let wm = &self.wm_w[c0..c0 + cw];
++                for i in 0..t {
++                    let cur = &x_part[i * d + c0..i * d + c0 + cw];
++                    for c in 0..cw {
++                        cumsum[c] += cur[c];
++                    }
++                    let inv_n = 1.0 / (i + 1) as f32;
++                    let j0 = left_pad.saturating_sub(i);
++                    let hp = &hp;
++                    #[allow(unsafe_code)]
++                    let dst = unsafe { core::slice::from_raw_parts_mut(hp.0.add(i * d + c0), cw) };
++                    taps(
++                        dst,
++                        None,
++                        (j0..k).map(|j| {
++                            let ti = i + j - left_pad;
++                            (&self.dw_w[j * d + c0..j * d + c0 + cw], &x_part[ti * d + c0..ti * d + c0 + cw])
++                        }),
++                    );
++                    let yg = &y_gate[i * d + c0..i * d + c0 + cw];
++                    for c in 0..cw {
++                        dst[c] = (dst[c] + cumsum[c] * inv_n * wm[c]) * yg[c];
++                    }
++                }
++            });
++        } else {
++            let mut cumsum = vec![0.0f32; d];
++            for i in 0..t {
++                let cur = &x_part[i * d..(i + 1) * d];
++                for c in 0..d {
++                    cumsum[c] += cur[c];
++                }
++                let inv_n = 1.0 / (i + 1) as f32;
++                let dst = &mut h[i * d..(i + 1) * d];
++                let j0 = left_pad.saturating_sub(i);
++                taps(
++                    dst,
++                    None,
++                    (j0..k).map(|j| {
++                        let ti = i + j - left_pad;
++                        (&self.dw_w[j * d..(j + 1) * d], &x_part[ti * d..(ti + 1) * d])
++                    }),
++                );
++                let yg = &y_gate[i * d..(i + 1) * d];
++                for c in 0..d {
++                    dst[c] = (dst[c] + cumsum[c] * inv_n * self.wm_w[c]) * yg[c];
++                }
+             }
+         }
+         give(x_part);
+@@ -706,8 +743,18 @@
+             src[i] *= isc;
+         }
+ 
+-        let basis = angular_freq_basis(t);
+-        let basis_p = Packed::from_rows(&basis, 2 * t - 1, 2 * NUM_FREQS);
++        #[cfg(feature = "std")]
++        let basis_p = if let Some(b) = angular_freq_basis_cached(t) {
++            Packed::from_rows(b, 2 * t - 1, 2 * NUM_FREQS)
++        } else {
++            let basis = angular_freq_basis_compute(t);
++            Packed::from_rows(&basis, 2 * t - 1, 2 * NUM_FREQS)
++        };
++        #[cfg(not(feature = "std"))]
++        let basis_p = {
++            let basis = angular_freq_basis_compute(t);
++            Packed::from_rows(&basis, 2 * t - 1, 2 * NUM_FREQS)
++        };
+         for (l, layer) in self.layers.iter().enumerate() {
+             layer.forward(&mut src, t, dim, &basis_p, chunk_s, left_chunks);
+             let rl = self.residual_scales[l + 1];
