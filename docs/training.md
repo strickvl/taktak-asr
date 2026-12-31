@@ -14,16 +14,24 @@ Freezing all 552 encoder parameters for 1,000 head-alignment steps first (`lr_he
 
 Script: `scripts/run_pashto_v3.sh`.
 - **Corpus:** 40,685 clips (72.75h) from Common Voice 22 `other` (30.87h), Meta Omnilingual `pbt`/`pbu`/`pst` (17.82h), Common Voice 20 (9.43h), FLEURS `ps_af` (8.18h), and Common Voice 22 `train` (6.45h).
-- **Tokenizer (`data/tok_v2`):** 1,024-piece Pashto BPE SentencePiece (0 unknowns across 920,365 training tokens; 0.09% `<unk>` rate on CV26).
+- **Tokenizer (`data/tok_v2`):** 1,024-piece Pashto BPE SentencePiece (0 unknowns across 920,365 training tokens; 0.09% `<unk>` rate on CV26/CV28).
 - **Stages:** 1,000 frozen-encoder steps (`lr_head=3e-3`) → 4,000 unfrozen steps (`lr_enc=1.2e-4`, `lr_head=4e-4`, `model.use_zapformer=True`, `zap_aux_loss_scale=0.05`, SpecAugment) → 3-checkpoint soup → 600 INT4 QAT steps (`lr=5e-5`).
 
-## Pashto v2 (297.42h, ~50 min on 2× RTX 4090)
+## Pashto v2 (297.42h, ~50 min on 2× RTX 4090 — superseded by v3)
 
-Script: `scripts/run_pashto_v4.sh`.
-- **Expanded corpus (`data/cuts/mix_v4.json`, 232,515 clips, 297.42h):** Duration-balanced audio shares of 58% filtered Common Voice 26 train (250.38h, 211,430 clips, 210,483 unique normalized sentences), 20% cleaned Meta Omnilingual (17.82h), 14% cleaned FLEURS (8.17h), and 8% deduplicated CV20+CV22 `other` (21.05h, capped at 2 clips per normalized sentence).
-- **Streaming geometry fix (`configs/zapformer_ps.json`):** Changed `chunk-size` from `16,32,64,-1` / `left-context-frames` `64,128,256,-1` to `16,16,32,64,-1` / `128,64,128,256,-1`, and locked validation to fixed `(16, 128)` so training, checkpoint selection, and `export_tzf_zapformer.py` deployment geometry match.
-- **Stage 1 (8,000 float steps from v1 soup):** `lr_enc=8e-5`, `lr_head=2.5e-4`, `weight_decay=0.01`, SpecAugment + Lhotse `PerturbSpeed([0.95, 1.05], p=0.3)`. Streaming `VALID(16,128)` loss dropped from `0.1816` to `0.1607`. Top-3 checkpoints (`4500`, `5500`, `6000`) averaged via `scripts/select_top_checkpoints.py`.
-- **Stage 2 (800 export-matched INT4 QAT steps):** Mirrors `export_tzf_zapformer.py:155–183` 1-to-1 across all 166 quantized tensors, frozen decoder/joiner, `lr=4e-5`. `VALID(16,128)` improved `0.1633 → 0.1626`. Exported deterministically (`mtime=0`) to `models/ps_tinyasr_v2.tzf.gz` (`34.15 MiB`, `sha256: 493a907de026cefdfd0501db946bd6f2103960e6c66be41e4f00e2199747fadf`).
+Script: `scripts/run_pashto_v4.sh`. Added 250.4h of Common Voice 26 from a Kaggle preprocessed mirror, fixed streaming `(16, 128)` alignment in `configs/zapformer_ps.json` and validation, added Lhotse `PerturbSpeed([0.95, 1.05], p=0.3)`, and implemented 1-to-1 export-matched INT4 QAT across all 166 quantized tensors. Kept private due to the Kaggle mirror's CC BY-SA tag and missing post-CV22 `client_id`s.
+
+## Pashto v3 (351.56h, ~72 min on 2× RTX 4090 — clean public release)
+
+Script: `scripts/run_pashto_v5.sh`. Clean-room lineage initialized directly from v1's float soup (`exp/ps_v3_s2_full/soup.pt`, 574/574 tensors — zero Kaggle CV26 mirror data).
+
+- **Corpus (`data/cuts/mix_v5.json`, 260,222 clips, 351.56h, 100% CC0-1.0 + CC BY 4.0):**
+  - 56% audio share: official Mozilla Data Collective Common Voice 28.0 (`scripts/prepare_cv28_data.py`, 250,771 clips, 298.06h, `up_votes>=2, down_votes==0`, 100% speaker-disjoint against all 5,124 CV22+CV28 dev/test speakers, capped at 800 clips/speaker across 1,606 unique speakers and 4 clips/normalized sentence).
+  - 20% audio share: cleaned Meta Omnilingual `pbt`/`pbu`/`pst` (2,512 clips, 17.82h).
+  - 13% audio share: cleaned Google FLEURS `ps_af` (2,345 clips, 8.17h).
+  - 11% audio share: official Mozilla Data Collective Common Voice Spontaneous Speech 6.0 (`scripts/align_spontaneous_ps.py`, 4,594 cuts, 27.51h — 446 native `<=30s` clips plus 4,148 segments from 782 long-form monologues anchor-aligned with `ps_tinyasr_v1` word timestamps while retaining 100% original human CC0 transcripts).
+- **Stage 1 (12,000 float steps):** `lr_enc=9e-5`, `lr_head=2.8e-4`, `warmup=400`, `weight_decay=0.01`, SpecAugment + `PerturbSpeed([0.95, 1.05], p=0.3)`, fixed `(16, 128)` streaming validation. `VALID(16,128)` dropped `0.1816 → 0.1571`. Top-4 checkpoints (`5000`, `6000`, `8000`, plus best neighbor) averaged via `scripts/select_top_checkpoints.py`.
+- **Stage 2 (1,000 export-matched INT4 QAT steps):** Frozen decoder/joiner, `lr=4e-5`, 1-to-1 fake quantization across all 166 exported tensors. `VALID(16,128)` improved to **`0.1559`**, exported deterministically (`mtime=0`) to `models/ps_tinyasr_v3.tzf.gz` (`34.15 MiB`, `sha256: aef2090245b03486599f34aa9f9177ba217b4c1504e645b707dab74cf4dcdef7`).
 
 ## Dari (`prs`) zero-shot baseline
 
@@ -33,12 +41,12 @@ Telegram's shipped Persian model (`fa.tzf`, 34 MiB) scored **11.88% Norm WER / 3
 
 - `configs/zapformer_ps.json` — Zapformer v10 c6 streaming config for Pashto (1,024 BPE).
 - `scripts/normalize_pashto.py` — Pashto text cleaning and strict/normalized WER/CER helpers.
-- `scripts/prepare_pashto_data.py`, `scripts/add_extra_pashto_data.py`, `scripts/prepare_cv26_data.py` — dataset ingestion, leakage/speaker/sentence-cap filtering, FLAC conversion, and duration-balanced mixtures.
+- `scripts/prepare_pashto_data.py`, `scripts/add_extra_pashto_data.py`, `scripts/prepare_cv26_data.py`, `scripts/prepare_cv28_data.py`, `scripts/align_spontaneous_ps.py` — dataset ingestion, speaker/sentence filtering, spontaneous monologue alignment, and duration-balanced mixtures.
 - `scripts/make_encoder_init.py` — extracts vocab-independent warm-start tensors from Persian `fa`.
-- `scripts/train_pashto_adamw.py`, `scripts/run_pashto_v3.sh`, `scripts/run_pashto_v4.sh` — dual-GPU DDP training, `(16,128)` streaming validation, and export-matched INT4 QAT pipelines.
+- `scripts/train_pashto_adamw.py`, `scripts/run_pashto_v3.sh`, `scripts/run_pashto_v4.sh`, `scripts/run_pashto_v5.sh` — dual-GPU DDP training, `(16,128)` streaming validation, and export-matched INT4 QAT pipelines.
 - `scripts/average_checkpoints.py`, `scripts/select_top_checkpoints.py` — validation-ranked checkpoint soup averaging.
 - `scripts/export_zapformer.py` — QAT-aware deterministic `.tzf.gz` exporter.
 - `scripts/eval_tzf.py`, `scripts/benchmark_baselines.py`, `scripts/make_charts.py` — Rust CPU evaluator, Hugging Face baseline runner, and chart generator.
-- `scripts/transcribe.py` — offline local audio file transcription CLI.
-- `tools/tinyasr-eval/` — zero-dependency Rust CLI wrapping `tinyasr::Transcription`.
-- `results/` — saved JSON evaluation summaries for v1, v2, QAT ablation, and all 9 baseline contenders.
+- `scripts/transcribe.py` — offline local audio file transcription CLI (defaults to `models/ps_tinyasr_v3.tzf.gz`).
+- `tools/tinyasr-eval/` — zero-dependency Rust CLI wrapping `tinyasr::Transcription` (with optional word-timestamp JSON output).
+- `results/` — saved JSON evaluation summaries for v1, v2, v3, QAT ablations, and all 9 baseline contenders.

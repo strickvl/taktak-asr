@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate clean, high-DPI comparison charts for README.md and docs/benchmarks.md."""
+"""Generate clean, high-DPI comparison charts for README.md and docs/benchmarks.md (featuring clean-license v3)."""
 from __future__ import annotations
 
 import json
@@ -17,6 +17,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 
 v1 = json.loads((ROOT / "results/ps_tinyasr_v1_eval.json").read_text())
 v2 = json.loads((ROOT / "results/ps_tinyasr_v2_eval.json").read_text())
+v3 = json.loads((ROOT / "results/ps_tinyasr_v3_eval.json").read_text())
 
 baselines = {}
 for p in sorted((ROOT / "results/baselines").glob("*.json")):
@@ -29,7 +30,7 @@ def bench_map(d: dict) -> dict[str, float]:
 
 
 MODELS = [
-    ("TinyASR Pashto v2", v2["size_mib"], v2["public6_macro_avg"]["speed_x"], v2["public6_macro_avg"]["norm_wer"], v2["public6_macro_avg"]["norm_cer"], True, "ours"),
+    ("TinyASR Pashto v3", v3["size_mib"], v3["public6_macro_avg"]["speed_x"], v3["public6_macro_avg"]["norm_wer"], v3["public6_macro_avg"]["norm_cer"], True, "ours"),
     ("TinyASR Pashto v1", v1["size_mib"], v1["public6_macro_avg"]["speed_x"], v1["public6_macro_avg"]["norm_wer"], v1["public6_macro_avg"]["norm_cer"], False, "ours_v1"),
     ("whisper-v1-pashto-turbo", baselines["whisper_turbo_ps"]["fp16_mib"], baselines["whisper_turbo_ps"]["cpu_speed_x"], baselines["whisper_turbo_ps"]["public6_macro_avg"]["norm_wer"], baselines["whisper_turbo_ps"]["public6_macro_avg"]["norm_cer"], False, "whisper_ft"),
     ("Meta OmniASR CTC 1B", baselines["omniasr_ctc_1b"]["fp16_mib"], baselines["omniasr_ctc_1b"]["cpu_speed_x"], baselines["omniasr_ctc_1b"]["public6_macro_avg"]["norm_wer"], baselines["omniasr_ctc_1b"]["public6_macro_avg"]["norm_cer"], False, "ctc"),
@@ -59,7 +60,7 @@ COLORS = {
 }
 
 handles = [
-    plt.Line2D([0], [0], marker="*", color="w", label="TinyASR Pashto v2 (ours, INT4 streaming)", markerfacecolor=COLORS["ours"], markeredgecolor="#042F2E", markersize=13),
+    plt.Line2D([0], [0], marker="*", color="w", label="TinyASR Pashto v3 (ours, INT4 streaming)", markerfacecolor=COLORS["ours"], markeredgecolor="#042F2E", markersize=13),
     plt.Line2D([0], [0], marker="o", color="w", label="Pashto Whisper fine-tunes (non-streaming)", markerfacecolor=COLORS["whisper_ft"], markersize=8),
     plt.Line2D([0], [0], marker="o", color="w", label="CTC models (Meta OmniASR / XLS-R)", markerfacecolor=COLORS["ctc"], markersize=8),
     plt.Line2D([0], [0], marker="o", color="w", label="Stock Whisper zero-shot", markerfacecolor=COLORS["stock"], markersize=8),
@@ -73,14 +74,12 @@ def style_ax(ax):
     ax.set_axisbelow(True)
 
 
-# ---------------------------------------------------------
-# Chart 1: Model Size (MiB, log) vs 6-Bench Norm WER (%)
-# ---------------------------------------------------------
+# Chart 1: Model Size vs 6-Bench Norm WER
 fig, ax = plt.subplots(figsize=(9.6, 5.6), dpi=220)
 style_ax(ax)
 
 offsets_size = {
-    "TinyASR Pashto v2": (14, -18),
+    "TinyASR Pashto v3": (14, -18),
     "TinyASR Pashto v1": (14, 10),
     "whisper-v1-pashto-turbo": (-12, -16),
     "Meta OmniASR CTC 1B": (12, -10),
@@ -102,7 +101,7 @@ for label, sz, spd, wer, cer, is_ours, cat in MODELS:
     ha = "right" if dx < 0 else "left"
     fw = "bold" if is_ours else "normal"
     fc = "#0F766E" if is_ours else "#334155"
-    txt = f"TinyASR Pashto v2 (ours)\n34 MiB · {wer:.1f}% WER · streaming" if is_ours else f"{label} ({wer:.1f}%)"
+    txt = f"TinyASR Pashto v3 (ours)\n34 MiB · {wer:.1f}% WER · streaming" if is_ours else f"{label} ({wer:.1f}%)"
     ax.annotate(txt, (sz, wer), xytext=(dx, dy), textcoords="offset points", fontsize=9.2 if is_ours else 8.6, fontweight=fw, color=fc, ha=ha, va="center")
 
 wt_wer = baselines["whisper_tiny"]["public6_macro_avg"]["norm_wer"]
@@ -126,14 +125,12 @@ fig.tight_layout()
 fig.savefig(OUT / "size_vs_wer.png", dpi=220)
 plt.close(fig)
 
-# ---------------------------------------------------------
-# Chart 2: 4-Thread CPU Speed (x RT, log) vs 6-Bench Norm WER (%)
-# ---------------------------------------------------------
+# Chart 2: 4-Thread CPU Speed vs 6-Bench Norm WER
 fig, ax = plt.subplots(figsize=(9.6, 5.6), dpi=220)
 style_ax(ax)
 
 offsets_spd = {
-    "TinyASR Pashto v2": (-14, -18),
+    "TinyASR Pashto v3": (-14, -18),
     "TinyASR Pashto v1": (-14, 14),
     "whisper-v1-pashto-turbo": (10, -10),
     "Meta OmniASR CTC 1B": (10, -8),
@@ -158,7 +155,12 @@ for label, sz, spd, wer, cer, is_ours, cat in MODELS:
     ha = "right" if dx < 0 else "left"
     fw = "bold" if is_ours else "normal"
     fc = "#0F766E" if is_ours else "#334155"
-    txt = f"TinyASR Pashto v2 (ours)\n{spd:.1f}× realtime · {wer:.1f}% WER" if is_ours else (f"Pashto Ghag\n({spd:.1f}×, {wer:.1f}%)" if label == "Pashto Ghag" else f"{label} ({spd:.1f}×, {wer:.1f}%)")
+    if is_ours:
+        txt = f"TinyASR Pashto v3 (ours)\n{spd:.1f}× realtime · {wer:.1f}% WER"
+    elif label == "Pashto Ghag":
+        txt = f"Pashto Ghag\n({spd:.1f}×, {wer:.1f}%)"
+    else:
+        txt = f"{label} ({spd:.1f}×, {wer:.1f}%)"
     arrow = dict(arrowstyle="-", color="#CBD5E1", lw=0.8) if label == "Katib-ASR" else None
     ax.annotate(txt, (spd, wer), xytext=(dx, dy), textcoords="offset points", fontsize=9.2 if is_ours else 8.4, fontweight=fw, color=fc, ha=ha, va="center", arrowprops=arrow)
 
@@ -183,9 +185,7 @@ fig.tight_layout()
 fig.savefig(OUT / "speed_vs_wer.png", dpi=220)
 plt.close(fig)
 
-# ---------------------------------------------------------
 # Chart 3: Per-Benchmark WER across all 6 Pashto test sets
-# ---------------------------------------------------------
 bench_keys = [
     ("test_omni_pst", "Central\n(Omni pst)"),
     ("test_omni_pbu", "Northern\n(Omni pbu)"),
@@ -196,7 +196,7 @@ bench_keys = [
 ]
 
 bar_models = [
-    ("TinyASR v2 (34 MiB)", bench_map(v2), "#0F766E"),
+    ("TinyASR v3 (34 MiB)", bench_map(v3), "#0F766E"),
     ("whisper-v1-pashto-turbo (1.5 GiB)", bench_map(baselines["whisper_turbo_ps"]), "#2563EB"),
     ("Meta OmniASR 1B (1.9 GiB)", bench_map(baselines["omniasr_ctc_1b"]), "#D97706"),
     ("whisper-small-pashto (461 MiB)", bench_map(baselines["whisper_small_ps"]), "#60A5FA"),
@@ -227,4 +227,4 @@ fig.tight_layout()
 fig.savefig(OUT / "by_dialect_wer.png", dpi=220)
 plt.close(fig)
 
-print("Regenerated 3 clean charts!")
+print("Regenerated 3 v3 charts!")

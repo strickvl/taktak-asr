@@ -31,7 +31,7 @@ fn json_escape(s: &str) -> String {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().collect();
     if args.len() < 4 {
-        eprintln!("Usage: tinyasr-eval <model.tzf> <silero_vad.onnx> <lang> [beam=4] [threads=4]");
+        eprintln!("Usage: tinyasr-eval <model.tzf> <silero_vad.onnx> <lang> [beam=4] [threads=4] [emit_words=0]");
         std::process::exit(2);
     }
     let model_path = &args[1];
@@ -39,17 +39,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let lang = &args[3];
     let beam: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(4);
     let threads: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(4);
+    let emit_words: bool = args.get(6).map(|s| s == "1" || s == "words").unwrap_or(false);
 
     let mut models = Models::load_file(model_path, vad_path)
         .map_err(|e| format!("load_file failed: {e}"))?;
     models.set_threads(threads);
     eprintln!(
-        "[tinyasr-eval] loaded {} | langs={:?} | chunk_ms={} | beam={} | threads={}",
+        "[tinyasr-eval] loaded {} | langs={:?} | chunk_ms={} | beam={} | threads={} | words={}",
         model_path,
         models.langs(),
         models.chunk_ms(),
         beam,
-        threads
+        threads,
+        emit_words
     );
 
     let mut stdin = io::stdin().lock();
@@ -69,6 +71,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tr.push(&pcm);
         tr.finish();
         let mut full_text = String::new();
+        let mut words_json = String::new();
+        if emit_words {
+            words_json.push('[');
+        }
+        let mut first_w = true;
         for piece in tr {
             for w in piece {
                 let t = w.text.trim();
@@ -79,16 +86,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     full_text.push(' ');
                 }
                 full_text.push_str(t);
+                if emit_words {
+                    if !first_w {
+                        words_json.push(',');
+                    }
+                    first_w = false;
+                    words_json.push_str(&format!(
+                        "{{\"t\":\"{}\",\"s\":{:.3},\"e\":{:.3}}}",
+                        json_escape(t),
+                        w.start,
+                        w.end
+                    ));
+                }
             }
         }
         let elapsed = t0.elapsed().as_secs_f64();
-        writeln!(
-            stdout,
-            "{{\"text\":\"{}\",\"elapsed_s\":{:.6},\"audio_s\":{:.4}}}",
-            json_escape(&full_text),
-            elapsed,
-            (n as f64) / 16000.0
-        )?;
+        if emit_words {
+            words_json.push(']');
+            writeln!(
+                stdout,
+                "{{\"text\":\"{}\",\"elapsed_s\":{:.6},\"audio_s\":{:.4},\"words\":{}}}",
+                json_escape(&full_text),
+                elapsed,
+                (n as f64) / 16000.0,
+                words_json
+            )?;
+        } else {
+            writeln!(
+                stdout,
+                "{{\"text\":\"{}\",\"elapsed_s\":{:.6},\"audio_s\":{:.4}}}",
+                json_escape(&full_text),
+                elapsed,
+                (n as f64) / 16000.0
+            )?;
+        }
         stdout.flush()?;
     }
     Ok(())
