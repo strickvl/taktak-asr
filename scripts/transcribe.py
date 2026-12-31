@@ -14,7 +14,7 @@ import av
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_MODEL = ROOT / "models/ps_tinyasr_v3.tzf.gz"
+DEFAULT_MODEL = ROOT / "models/taktak-ps.tzf.gz"
 DEFAULT_BIN = ROOT / "tools/tinyasr-eval/target/release/tinyasr-eval"
 DEFAULT_VAD = ROOT / "upstream/tinyasr/models/silero_vad.onnx"
 

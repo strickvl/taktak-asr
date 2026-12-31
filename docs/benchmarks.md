@@ -7,7 +7,7 @@ All models were evaluated on the exact same 6 held-out public Pashto benchmarks 
 | Model | Size | 4-Thread CPU | `test_fleurs` (495) | `test_cv22_clean` (3,576) | `test_cv26` (2,000) | `test_omni_pbt` Southern (200) | `test_omni_pbu` Northern (188) | `test_omni_pst` Central (266) | **6-Bench Avg** |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `nassimjp/whisper-v1-pashto-turbo` | ~1.54 GiB | 1.09× RT | **27.81%** | **16.19%** | **16.57%** | 17.41% | 13.99% | **8.76%** | **16.79%** |
-| **`ps_tinyasr_v3` (ours, clean Apache-2.0/CC0)** | **34.15 MiB** | **53.3× RT** | 30.01% *(28.79% nd)* | 17.26% | 17.75% | **16.00%** | **12.83%** | 9.27% | **17.19%** |
+| **TakTak (`taktak-ps.tzf.gz`, clean Apache-2.0/CC0)** | **34.15 MiB** | **53.3× RT** | 30.01% *(28.79% nd)* | 17.26% | 17.75% | **16.00%** | **12.83%** | 9.27% | **17.19%** |
 | `ps_tinyasr_v2` (ours, Kaggle CV26) | 34.15 MiB | 56.3× RT | 30.08% *(29.03% nd)* | 17.84% | 17.76% | 16.23% | 13.51% | 9.85% | 17.55% |
 | `ps_tinyasr_v1` (ours, 72.8h) | 34.15 MiB | 61.9× RT | 33.02% *(31.91% nd)* | 22.59% | 23.74% | 18.79% | 15.92% | 11.56% | 20.94% |
 | `hf-audio/omniasr-ctc-1b-v2` | ~1.86 GiB | 3.39× RT | 32.02% | 26.52% | 28.61% | 19.48% | 15.85% | 13.47% | 22.66% |

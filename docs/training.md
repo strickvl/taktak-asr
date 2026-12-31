@@ -21,7 +21,7 @@ Script: `scripts/run_pashto_v3.sh`.
 
 Script: `scripts/run_pashto_v4.sh`. Added 250.4h of Common Voice 26 from a Kaggle preprocessed mirror, fixed streaming `(16, 128)` alignment in `configs/zapformer_ps.json` and validation, added Lhotse `PerturbSpeed([0.95, 1.05], p=0.3)`, and implemented 1-to-1 export-matched INT4 QAT across all 166 quantized tensors. Kept private due to the Kaggle mirror's CC BY-SA tag and missing post-CV22 `client_id`s.
 
-## Pashto v3 (351.56h, ~72 min on 2× RTX 4090 — clean public release)
+## TakTak v1 / Pashto v3 (351.56h, ~72 min on 2× RTX 4090 — clean public release)
 
 Script: `scripts/run_pashto_v5.sh`. Clean-room lineage initialized directly from v1's float soup (`exp/ps_v3_s2_full/soup.pt`, 574/574 tensors — zero Kaggle CV26 mirror data).
 
@@ -31,7 +31,7 @@ Script: `scripts/run_pashto_v5.sh`. Clean-room lineage initialized directly from
   - 13% audio share: cleaned Google FLEURS `ps_af` (2,345 clips, 8.17h).
   - 11% audio share: official Mozilla Data Collective Common Voice Spontaneous Speech 6.0 (`scripts/align_spontaneous_ps.py`, 4,594 cuts, 27.51h — 446 native `<=30s` clips plus 4,148 segments from 782 long-form monologues anchor-aligned with `ps_tinyasr_v1` word timestamps while retaining 100% original human CC0 transcripts).
 - **Stage 1 (12,000 float steps):** `lr_enc=9e-5`, `lr_head=2.8e-4`, `warmup=400`, `weight_decay=0.01`, SpecAugment + `PerturbSpeed([0.95, 1.05], p=0.3)`, fixed `(16, 128)` streaming validation. `VALID(16,128)` dropped `0.1816 → 0.1571`. Top-4 checkpoints (`5000`, `6000`, `8000`, plus best neighbor) averaged via `scripts/select_top_checkpoints.py`.
-- **Stage 2 (1,000 export-matched INT4 QAT steps):** Frozen decoder/joiner, `lr=4e-5`, 1-to-1 fake quantization across all 166 exported tensors. `VALID(16,128)` improved to **`0.1559`**, exported deterministically (`mtime=0`) to `models/ps_tinyasr_v3.tzf.gz` (`34.15 MiB`, `sha256: aef2090245b03486599f34aa9f9177ba217b4c1504e645b707dab74cf4dcdef7`).
+- **Stage 2 (1,000 export-matched INT4 QAT steps):** Frozen decoder/joiner, `lr=4e-5`, 1-to-1 fake quantization across all 166 exported tensors. `VALID(16,128)` improved to **`0.1559`**, exported deterministically (`mtime=0`) to `models/taktak-ps.tzf.gz` (`34.15 MiB`, `sha256: aef2090245b03486599f34aa9f9177ba217b4c1504e645b707dab74cf4dcdef7`).
 
 ## Dari (`prs`) zero-shot baseline
 
@@ -47,6 +47,6 @@ Telegram's shipped Persian model (`fa.tzf`, 34 MiB) scored **11.88% Norm WER / 3
 - `scripts/average_checkpoints.py`, `scripts/select_top_checkpoints.py` — validation-ranked checkpoint soup averaging.
 - `scripts/export_zapformer.py` — QAT-aware deterministic `.tzf.gz` exporter.
 - `scripts/eval_tzf.py`, `scripts/benchmark_baselines.py`, `scripts/make_charts.py` — Rust CPU evaluator, Hugging Face baseline runner, and chart generator.
-- `scripts/transcribe.py` — offline local audio file transcription CLI (defaults to `models/ps_tinyasr_v3.tzf.gz`).
+- `scripts/transcribe.py` — offline local audio file transcription CLI (defaults to `models/taktak-ps.tzf.gz`).
 - `tools/tinyasr-eval/` — zero-dependency Rust CLI wrapping `tinyasr::Transcription` (with optional word-timestamp JSON output).
 - `results/` — saved JSON evaluation summaries for v1, v2, v3, QAT ablations, and all 9 baseline contenders.

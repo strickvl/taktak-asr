@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate clean, high-DPI comparison charts for README.md and docs/benchmarks.md (featuring clean-license v3)."""
+"""Generate clean, high-DPI comparison charts for TakTak (strickvl/taktak-asr)."""
 from __future__ import annotations
 
 import json
@@ -15,8 +15,6 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "docs/charts"
 OUT.mkdir(parents=True, exist_ok=True)
 
-v1 = json.loads((ROOT / "results/ps_tinyasr_v1_eval.json").read_text())
-v2 = json.loads((ROOT / "results/ps_tinyasr_v2_eval.json").read_text())
 v3 = json.loads((ROOT / "results/ps_tinyasr_v3_eval.json").read_text())
 
 baselines = {}
@@ -30,8 +28,7 @@ def bench_map(d: dict) -> dict[str, float]:
 
 
 MODELS = [
-    ("TinyASR Pashto v3", v3["size_mib"], v3["public6_macro_avg"]["speed_x"], v3["public6_macro_avg"]["norm_wer"], v3["public6_macro_avg"]["norm_cer"], True, "ours"),
-    ("TinyASR Pashto v1", v1["size_mib"], v1["public6_macro_avg"]["speed_x"], v1["public6_macro_avg"]["norm_wer"], v1["public6_macro_avg"]["norm_cer"], False, "ours_v1"),
+    ("TakTak", v3["size_mib"], v3["public6_macro_avg"]["speed_x"], v3["public6_macro_avg"]["norm_wer"], v3["public6_macro_avg"]["norm_cer"], True, "ours"),
     ("whisper-v1-pashto-turbo", baselines["whisper_turbo_ps"]["fp16_mib"], baselines["whisper_turbo_ps"]["cpu_speed_x"], baselines["whisper_turbo_ps"]["public6_macro_avg"]["norm_wer"], baselines["whisper_turbo_ps"]["public6_macro_avg"]["norm_cer"], False, "whisper_ft"),
     ("Meta OmniASR CTC 1B", baselines["omniasr_ctc_1b"]["fp16_mib"], baselines["omniasr_ctc_1b"]["cpu_speed_x"], baselines["omniasr_ctc_1b"]["public6_macro_avg"]["norm_wer"], baselines["omniasr_ctc_1b"]["public6_macro_avg"]["norm_cer"], False, "ctc"),
     ("whisper-small-pashto", baselines["whisper_small_ps"]["fp16_mib"], baselines["whisper_small_ps"]["cpu_speed_x"], baselines["whisper_small_ps"]["public6_macro_avg"]["norm_wer"], baselines["whisper_small_ps"]["public6_macro_avg"]["norm_cer"], False, "whisper_ft"),
@@ -53,14 +50,13 @@ plt.rcParams.update({
 
 COLORS = {
     "ours": "#0F766E",
-    "ours_v1": "#5EEAD4",
     "whisper_ft": "#2563EB",
     "ctc": "#D97706",
     "stock": "#94A3B8",
 }
 
 handles = [
-    plt.Line2D([0], [0], marker="*", color="w", label="TinyASR Pashto v3 (ours, INT4 streaming)", markerfacecolor=COLORS["ours"], markeredgecolor="#042F2E", markersize=13),
+    plt.Line2D([0], [0], marker="*", color="w", label="TakTak (ours, INT4 streaming)", markerfacecolor=COLORS["ours"], markeredgecolor="#042F2E", markersize=13),
     plt.Line2D([0], [0], marker="o", color="w", label="Pashto Whisper fine-tunes (non-streaming)", markerfacecolor=COLORS["whisper_ft"], markersize=8),
     plt.Line2D([0], [0], marker="o", color="w", label="CTC models (Meta OmniASR / XLS-R)", markerfacecolor=COLORS["ctc"], markersize=8),
     plt.Line2D([0], [0], marker="o", color="w", label="Stock Whisper zero-shot", markerfacecolor=COLORS["stock"], markersize=8),
@@ -79,8 +75,7 @@ fig, ax = plt.subplots(figsize=(9.6, 5.6), dpi=220)
 style_ax(ax)
 
 offsets_size = {
-    "TinyASR Pashto v3": (14, -18),
-    "TinyASR Pashto v1": (14, 10),
+    "TakTak": (14, -4),
     "whisper-v1-pashto-turbo": (-12, -16),
     "Meta OmniASR CTC 1B": (12, -10),
     "whisper-small-pashto": (-12, -12),
@@ -101,8 +96,8 @@ for label, sz, spd, wer, cer, is_ours, cat in MODELS:
     ha = "right" if dx < 0 else "left"
     fw = "bold" if is_ours else "normal"
     fc = "#0F766E" if is_ours else "#334155"
-    txt = f"TinyASR Pashto v3 (ours)\n34 MiB · {wer:.1f}% WER · streaming" if is_ours else f"{label} ({wer:.1f}%)"
-    ax.annotate(txt, (sz, wer), xytext=(dx, dy), textcoords="offset points", fontsize=9.2 if is_ours else 8.6, fontweight=fw, color=fc, ha=ha, va="center")
+    txt = f"TakTak (ours)\n34 MiB · {wer:.1f}% WER · streaming" if is_ours else f"{label} ({wer:.1f}%)"
+    ax.annotate(txt, (sz, wer), xytext=(dx, dy), textcoords="offset points", fontsize=9.4 if is_ours else 8.6, fontweight=fw, color=fc, ha=ha, va="center")
 
 wt_wer = baselines["whisper_tiny"]["public6_macro_avg"]["norm_wer"]
 ax.text(
@@ -117,7 +112,7 @@ ax.set_xlim(22, 9500)
 ax.set_ylim(8, 86)
 ax.set_xticks([34, 100, 300, 1024, 3072])
 ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f"{int(x):,} MiB" if x < 1024 else f"{x/1024:.0f} GiB"))
-ax.set_xlabel("Model footprint (compressed INT4 for TinyASR, FP16 weights for others — log scale)", fontsize=10, labelpad=8)
+ax.set_xlabel("Model footprint (compressed INT4 for TakTak, FP16 weights for others — log scale)", fontsize=10, labelpad=8)
 ax.set_ylabel("Word Error Rate (%, lower is better)", fontsize=10, labelpad=8)
 ax.set_title("Pashto ASR: Accuracy vs Model Size (6 held-out benchmarks, 6,725 clips)", fontsize=12.5, fontweight="bold", pad=12, color="#0F172A")
 ax.legend(handles=handles, loc="upper left", frameon=True, facecolor="#FFFFFF", edgecolor="#E2E8F0", fontsize=8.5)
@@ -130,8 +125,7 @@ fig, ax = plt.subplots(figsize=(9.6, 5.6), dpi=220)
 style_ax(ax)
 
 offsets_spd = {
-    "TinyASR Pashto v3": (-14, -18),
-    "TinyASR Pashto v1": (-14, 14),
+    "TakTak": (-14, -4),
     "whisper-v1-pashto-turbo": (10, -10),
     "Meta OmniASR CTC 1B": (10, -8),
     "whisper-small-pashto": (10, 8),
@@ -156,13 +150,13 @@ for label, sz, spd, wer, cer, is_ours, cat in MODELS:
     fw = "bold" if is_ours else "normal"
     fc = "#0F766E" if is_ours else "#334155"
     if is_ours:
-        txt = f"TinyASR Pashto v3 (ours)\n{spd:.1f}× realtime · {wer:.1f}% WER"
+        txt = f"TakTak (ours)\n{spd:.1f}× realtime · {wer:.1f}% WER"
     elif label == "Pashto Ghag":
         txt = f"Pashto Ghag\n({spd:.1f}×, {wer:.1f}%)"
     else:
         txt = f"{label} ({spd:.1f}×, {wer:.1f}%)"
     arrow = dict(arrowstyle="-", color="#CBD5E1", lw=0.8) if label == "Katib-ASR" else None
-    ax.annotate(txt, (spd, wer), xytext=(dx, dy), textcoords="offset points", fontsize=9.2 if is_ours else 8.4, fontweight=fw, color=fc, ha=ha, va="center", arrowprops=arrow)
+    ax.annotate(txt, (spd, wer), xytext=(dx, dy), textcoords="offset points", fontsize=9.4 if is_ours else 8.4, fontweight=fw, color=fc, ha=ha, va="center", arrowprops=arrow)
 
 wt_spd = baselines["whisper_tiny"]["cpu_speed_x"]
 ax.text(
@@ -196,7 +190,7 @@ bench_keys = [
 ]
 
 bar_models = [
-    ("TinyASR v3 (34 MiB)", bench_map(v3), "#0F766E"),
+    ("TakTak (34 MiB)", bench_map(v3), "#0F766E"),
     ("whisper-v1-pashto-turbo (1.5 GiB)", bench_map(baselines["whisper_turbo_ps"]), "#2563EB"),
     ("Meta OmniASR 1B (1.9 GiB)", bench_map(baselines["omniasr_ctc_1b"]), "#D97706"),
     ("whisper-small-pashto (461 MiB)", bench_map(baselines["whisper_small_ps"]), "#60A5FA"),
@@ -227,4 +221,4 @@ fig.tight_layout()
 fig.savefig(OUT / "by_dialect_wer.png", dpi=220)
 plt.close(fig)
 
-print("Regenerated 3 v3 charts!")
+print("Regenerated 3 TakTak charts!")

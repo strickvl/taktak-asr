@@ -1,16 +1,21 @@
-# TinyASR Pashto
+# TakTak (ټک ټک)
 
 An offline, streaming Pashto (`ps`) speech-to-text model that fits in **34 MB**, runs on a plain CPU with no GPU, and transcribes an hour of audio in about a minute.
 
-Built on Telegram's [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) (`Zapformer v10 c6`, Apache-2.0) and its zero-dependency Rust runtime ([dkaraush/tinyasr](https://github.com/dkaraush/tinyasr)). This is an unofficial community fine-tune started from Telegram's Persian (`fa`) float32 checkpoint, trained exclusively on Apache-2.0, CC0-1.0, and CC BY 4.0 sources with strict speaker-disjoint splits.
+*Named after Tak Tak Bazaar (ټک ټک بازار) in Kandahar, where the metalworkers' hammers make it nearly impossible to hear yourself speak.*
 
-I built this to transcribe sensitive field recordings and interviews locally on a laptop, without sending audio to a cloud API or needing a GPU.
+Built on Telegram's [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) (`Zapformer v10 c6`, Apache-2.0) and its zero-dependency Rust runtime ([dkaraush/tinyasr](https://github.com/dkaraush/tinyasr)). TakTak is an unofficial community fine-tune started from Telegram's Persian (`fa`) float32 checkpoint, trained exclusively on Apache-2.0, CC0-1.0, and CC BY 4.0 data with strict speaker-disjoint splits.
 
-## Why this model is different
+- **Model weights (Hugging Face):** [strickvl/taktak-asr](https://huggingface.co/strickvl/taktak-asr) (`taktak-ps.tzf.gz`, 34.15 MiB)
+- **Code & benchmarks (GitHub):** [strickvl/taktak-asr](https://github.com/strickvl/taktak-asr)
+
+I built TakTak to transcribe sensitive field recordings and interviews locally on a laptop, without sending audio to a cloud API or needing a GPU.
+
+## Why TakTak is different
 
 Most open Pashto speech-to-text models are fine-tuned Whisper or wav2vec2 checkpoints. They weigh between 460 MB and 3 GB, need a GPU to run comfortably, and chop audio into 30-second windows. On a 4-thread CPU, the larger ones run around 0.6× to 1.1× real-time.
 
-`ps_tinyasr_v3` sits in a different corner of the map. It is **34.15 MiB** quantized to INT4, streams continuously in 320 ms chunks with no 30-second limit, and runs at **53× real-time on 4 CPU threads** (over 70× on long clips).
+TakTak (`taktak-ps.tzf.gz`) sits in a different corner of the map. It is **34.15 MiB** quantized to INT4, streams continuously in 320 ms chunks with no 30-second limit, and runs at **53× real-time on 4 CPU threads** (over 70× on long clips).
 
 ![Accuracy vs Model Size](docs/charts/size_vs_wer.png)
 
@@ -23,8 +28,7 @@ Every model below was evaluated on the exact same 6 held-out Pashto test sets (*
 | Model | Size | Streaming | 6-Bench Norm WER | 6-Bench Norm CER | 4-Thread CPU Speed |
 |---|---:|:---:|---:|---:|---:|
 | `nassimjp/whisper-v1-pashto-turbo` (809M) | ~1.54 GiB | No | 16.79% | 6.78% | 1.1× RT |
-| **`ps_tinyasr_v3` (ours, 64M INT4)** | **34.15 MiB** | **Yes (320 ms)** | **17.19%** | **6.94%** | **53.3× RT** |
-| `ps_tinyasr_v1` (ours, 64M INT4) | 34.15 MiB | Yes (320 ms) | 20.94% | 8.51% | 61.9× RT |
+| **TakTak (`taktak-ps.tzf.gz`, 64M INT4)** | **34.15 MiB** | **Yes (320 ms)** | **17.19%** | **6.94%** | **53.3× RT** |
 | `hf-audio/omniasr-ctc-1b-v2` (Meta, 976M) | ~1.86 GiB | No | 22.66% | 7.75% | 3.4× RT |
 | `mibarhim/whisper-small-pashto` (244M) | ~461 MiB | No | 25.53% | 10.68% | 2.6× RT |
 | `Nasimbahar/pashto-ghag-whisper-medium` (769M) | ~1.46 GiB | No | 26.11% | 15.38% | 1.1× RT |
@@ -34,9 +38,9 @@ Every model below was evaluated on the exact same 6 held-out Pashto test sets (*
 | `openai/whisper-large-v3` (zero-shot, 1.55B) | ~2.95 GiB | No | 78.06% | 28.31% | 0.6× RT |
 | `openai/whisper-tiny` (zero-shot, 39M) | ~75 MiB | No | 136.16% | 130.34% | 13.7× RT |
 
-Among models under 500 MB (and among streaming CPU models of any size), `ps_tinyasr_v3` leads by a wide margin. Even against 1.5–3 GB GPU models, it beats `Katib-ASR`, `Pashto Ghag`, and Meta's 1B `OmniASR` on all six test sets, and lands within 0.4 WER points of the strongest 809M Whisper Turbo fine-tune while running ~49× faster on CPU at 1/46th the size. On Southern (16.0% vs 17.4%) and Northern (12.8% vs 14.0%) Pashto field recordings, it beats Whisper Turbo outright.
+Among models under 500 MB (and among streaming CPU models of any size), TakTak leads by a wide margin. Even against 1.5–3 GB GPU models, it beats `Katib-ASR`, `Pashto Ghag`, and Meta's 1B `OmniASR` on all six test sets, and lands within 0.4 WER points of the strongest 809M Whisper Turbo fine-tune while running ~49× faster on CPU at 1/46th the size. On Southern (16.0% vs 17.4%) and Northern (12.8% vs 14.0%) Pashto field recordings, TakTak beats Whisper Turbo outright.
 
-On two newer CC0 test sets evaluated for v3, it reaches **14.36% Norm WER / 5.80% CER** on official speaker-disjoint Common Voice 28.0 (`test_cv28`, 2,014 clips) and **34.55% Norm WER / 18.06% CER** on long-form (~66 second average) Common Voice Spontaneous Speech 6.0 monologues (`test_cv_spontaneous_clean`, 85 clips across 12 unseen speakers, down 5.0 points from v2).
+On two newer CC0 test sets, TakTak reaches **14.36% Norm WER / 5.80% CER** on official speaker-disjoint Common Voice 28.0 (`test_cv28`, 2,014 clips) and **34.55% Norm WER / 18.06% CER** on long-form (~66 second average) Common Voice Spontaneous Speech 6.0 monologues (`test_cv_spontaneous_clean`, 85 clips across 12 unseen speakers).
 
 ![Per-Dialect and Domain WER](docs/charts/by_dialect_wer.png)
 
@@ -44,7 +48,7 @@ For full per-dialect tables, strict vs normalized scoring rules, INT4 QAT checks
 
 ## Quickstart
 
-Transcribe any local audio file (`.wav`, `.flac`, `.mp3`, `.m4a`, `.ogg`) completely offline on CPU:
+Download `taktak-ps.tzf.gz` from [strickvl/taktak-asr](https://huggingface.co/strickvl/taktak-asr) into `models/`, then transcribe any local audio file (`.wav`, `.flac`, `.mp3`, `.m4a`, `.ogg`) completely offline on CPU:
 
 ```bash
 .venv/bin/python scripts/transcribe.py path/to/recording.m4a
@@ -54,7 +58,7 @@ To run the full CPU evaluation yourself:
 
 ```bash
 .venv/bin/python scripts/eval_tzf.py \
-  --model models/ps_tinyasr_v3.tzf.gz --lang ps --beam 4 --threads 4 \
+  --model models/taktak-ps.tzf.gz --lang ps --beam 4 --threads 4 \
   --out-json results/ps_tinyasr_v3_eval.json \
   data/manifests/test_fleurs.jsonl \
   data/manifests/test_cv22_clean.jsonl \
@@ -74,10 +78,10 @@ Informal, noisy, or heavily accented long-form speech is still harder than clean
 
 ## License and provenance
 
-`ps_tinyasr_v3.tzf.gz` (`34.15 MiB`, `sha256: aef2090245b03486599f34aa9f9177ba217b4c1504e645b707dab74cf4dcdef7`) is released under **Apache-2.0**, matching its base weights:
+`taktak-ps.tzf.gz` (`34.15 MiB`, `sha256: aef2090245b03486599f34aa9f9177ba217b4c1504e645b707dab74cf4dcdef7`) is released under **Apache-2.0**, matching its base weights:
 
 - Base model: [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) `fa` float32 checkpoint (Apache-2.0; upstream pretraining credits YODAS v3, CC BY 3.0).
-- Training corpora (351.6 hours, zero Kaggle mirror data): official Mozilla Data Collective [Common Voice Scripted Speech 28.0 - Pashto](https://mozilladatacollective.com/datasets/cmxnwyrtq00hl06mnd2vqupqy) (CC0-1.0, 298.1h across 1,606 balanced speakers, strictly speaker-disjoint from all CV22 and CV28 eval splits), official Mozilla Data Collective [Common Voice Spontaneous Speech 6.0 - Pashto](https://mozilladatacollective.com/datasets/cmxnwwv3n00he06mn3uug53ec) (CC0-1.0, 27.5h), [Meta Omnilingual ASR Corpus](https://huggingface.co/datasets/facebook/omnilingual-asr-corpus) (CC BY 4.0, 17.8h), and [Google FLEURS](https://huggingface.co/datasets/google/fleurs) (CC BY 4.0, 8.2h).
+- Training corpora (351.6 hours): official Mozilla Data Collective [Common Voice Scripted Speech 28.0 - Pashto](https://mozilladatacollective.com/datasets/cmxnwyrtq00hl06mnd2vqupqy) (CC0-1.0, 298.1h across 1,606 balanced speakers, strictly speaker-disjoint from all CV22 and CV28 eval splits), official Mozilla Data Collective [Common Voice Spontaneous Speech 6.0 - Pashto](https://mozilladatacollective.com/datasets/cmxnwwv3n00he06mn3uug53ec) (CC0-1.0, 27.5h), [Meta Omnilingual ASR Corpus](https://huggingface.co/datasets/facebook/omnilingual-asr-corpus) (CC BY 4.0, 17.8h), and [Google FLEURS](https://huggingface.co/datasets/google/fleurs) (CC BY 4.0, 8.2h).
 - Common Voice condition: do not attempt to identify speakers from the audio or model.
 
 ## More documentation
