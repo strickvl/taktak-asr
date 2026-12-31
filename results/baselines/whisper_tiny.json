@@ -1,0 +1,168 @@
+{
+  "slug": "whisper_tiny",
+  "model_id": "openai/whisper-tiny",
+  "kind": "whisper",
+  "params_m": 37.8,
+  "fp16_mib": 72.0,
+  "cpu_speed_x": 13.73,
+  "core5_macro_avg": {
+    "n": 4725,
+    "norm_wer": 131.6,
+    "norm_cer": 126.12,
+    "strict_wer": 131.71,
+    "strict_cer": 126.47
+  },
+  "public6_macro_avg": {
+    "n": 6725,
+    "norm_wer": 136.16,
+    "norm_cer": 130.34,
+    "strict_wer": 136.25,
+    "strict_cer": 130.64
+  },
+  "benchmarks": [
+    {
+      "name": "test_fleurs",
+      "n": 495,
+      "audio_s": 6070.38,
+      "gpu_elapsed_s": 11.9,
+      "gpu_speed_x": 510.1,
+      "norm_wer": 157.33,
+      "norm_cer": 155.46,
+      "nodigit_norm_wer": 152.25,
+      "strict_wer": 157.45,
+      "strict_cer": 155.66,
+      "samples": [
+        [
+          "fleurs_test_00000",
+          "د نارینه په ښکته کولو کې ثابت اوسئ، او د خپلې ځمکې د ودریدو څخه مه ویریږئ کلتوري توپیرونه که نه، دا سم نه کوي!",
+          "So, we are going to talk about the situation in the past."
+        ],
+        [
+          "fleurs_test_00001",
+          "\"دا به خدای پاماني نه وي. دا د یوې څپرکي تړل او د نوي څپرکیي پرانیستل دي.",
+          "We are going to talk about the next episode"
+        ]
+      ]
+    },
+    {
+      "name": "test_cv22_clean",
+      "n": 3576,
+      "audio_s": 19983.24,
+      "gpu_elapsed_s": 63.44,
+      "gpu_speed_x": 315.0,
+      "norm_wer": 139.27,
+      "norm_cer": 143.32,
+      "nodigit_norm_wer": 139.27,
+      "strict_wer": 139.27,
+      "strict_cer": 143.38,
+      "samples": [
+        [
+          "cv22_test_common_voice_ps_37353865",
+          "د کور د خپگان او د کلي له بدۍ څخه ځان ساته.",
+          "دакوردخبгаًe oudakali ڈا بدay saha zahan zahata"
+        ],
+        [
+          "cv22_test_common_voice_ps_37353867",
+          "افغانستان کې هره ورځ د کرونا ویروس ډېرې پېښې ثبتېږي.",
+          "Now Afghanistan ki havraz, the corona, where was Diri Pihi, subthihi."
+        ]
+      ]
+    },
+    {
+      "name": "test_cv26",
+      "n": 2000,
+      "audio_s": 10932.37,
+      "gpu_elapsed_s": 38.66,
+      "gpu_speed_x": 282.8,
+      "norm_wer": 158.99,
+      "norm_cer": 151.44,
+      "nodigit_norm_wer": 158.99,
+      "strict_wer": 158.99,
+      "strict_cer": 151.47,
+      "samples": [
+        [
+          "cv26_test_common_voice_ps_43924168",
+          "بنیاد مو کې دي نشته همسر څوک.",
+          "Bu neadumur kidi nesta ham sartsuk"
+        ],
+        [
+          "cv26_test_common_voice_ps_41357211",
+          "پښتو ژبه د لومړي ځل له پاره د پرمختګ پر لور روانه ده.",
+          "Pactuja va, denumlis al dapara, dapara mactak palor ravanda."
+        ]
+      ]
+    },
+    {
+      "name": "test_omni_pbt",
+      "n": 200,
+      "audio_s": 5042.66,
+      "gpu_elapsed_s": 5.18,
+      "gpu_speed_x": 974.4,
+      "norm_wer": 122.52,
+      "norm_cer": 110.6,
+      "nodigit_norm_wer": 122.59,
+      "strict_wer": 122.62,
+      "strict_cer": 111.07,
+      "samples": [
+        [
+          "omni_pbt_test_00004",
+          "هو، ځینې مارغان لکه اوزار او اړنګ د کب نیولو لپاره غوټه کوي. دا مرغان د اوبو څنګ ته ځي او د کب نیولو لپاره په ځانګړي ډول تکتیکونه کاروي. د دې مارغانو طرز العمل داسې دی کله چې دوی د کب په لټه کې وي، دوی لومړی له لوړې نقطې نه څارنه کوي. کله چې دوی د کب د حرکت نښې ومومي، په یوه ناڅاپي حرکت سره، دوی اوبو ته غوټه کوي. او د منګلو په مرسته د کب نیولو هڅه کوی ه",
+          "ورسنمراحاً لك عوزانا وارنگد قапنولل الهparاغتا قبيل. دمراحاً وبوصنتزيعاود قапنولل الهparاغتا قبيل دول تقتقنى قاربيل. دمراحاً وترزناً مداسدي ديكالي شدويد قبل لا تكبيل. دويل مريل الولي نختينة سارنكبيل. دهاركت نشي ومومي ويناسا بها ركتسردوی وبوطة قطا قبيل على ودمانقول upon ناساد قапنولل حتى قبيل."
+        ],
+        [
+          "omni_pbt_test_00005",
+          "د اوښ یا کخص څاروی خورا وچ چاپیریال کې د ژوندي پاتې کیدو وړتیا لري. اوښ د خپلو څو ځانګړو بدلونونو له مخې د سختو تودوښې او د اوبو کمښت سره په وړاندی مقاومت لری. اوښ د اوبو ذخیره کولو ځانګړې میکانیزم لري چې د اوبو کمښت سره مبارزه کوي.",
+          "اوشها خصفتاروی خراوات شاپریالك دشوان دیпات اكدو ورتیالاری اوشتف بلو چود زنگر بلننو لما خейدس ساخدتو تو دوش آدووبو کمشسرى بوردی مقامتلی اوشتووبوز اخراکوالزنگرم ایک انزمغلی چدووبو کمشسرى مبارز اكبی"
+        ]
+      ]
+    },
+    {
+      "name": "test_omni_pbu",
+      "n": 188,
+      "audio_s": 4791.52,
+      "gpu_elapsed_s": 4.59,
+      "gpu_speed_x": 1044.4,
+      "norm_wer": 126.9,
+      "norm_cer": 116.67,
+      "nodigit_norm_wer": 126.9,
+      "strict_wer": 127.02,
+      "strict_cer": 117.11,
+      "samples": [
+        [
+          "omni_pbu_test_00005",
+          "<noise> ما اورېدل دي چې د پیشوګانو د اورېدو حس ډېر زیات تېز دی. یعنې یو پیشو چې په یو ځای کې یي، معمولي یو اواز ام چې راشي هغه پې پوهېږي اوري یې. نو زه دا فکر کومه چې کېدای شي پیشوګانې ام د یو بل اواز یا د یو بل حرکات اوري یا د یو بل د بدن نه چې کم اواز خارجېږي کېدای شي هغه اوري. او په دې طریقه باندې یو بل سره اړیکه نیسي. خو بیا هم زما معلومات سینسي معلومات نه دي کېدی شي نیمګړي وي. <noise>",
+          "Mavredil Disenipi Shoghano, Dao Ritu, hisper Zetzeh, Zetzeh. Heopi Shoghano, Zekhi, Mavredil Disenipi Shoghano, Mavredil Disenipi Shoghano, Dao Balawa Zauri, Adi Obel, Harakata, Adi Obel, Dabadan, Najikamawa, Sharjikhi Kedeş, Rao, Opa Dita, Rikaban, Yobel Saravdi Kennis. Opeh, Hamza, Maman, Matsensi, Manumat, Nedek Kedeşinim, Giri."
+        ],
+        [
+          "omni_pbu_test_00006",
+          "<noise> یوه نوې څېړنه مې څو ورځې مخکې ولوستله. په هغې کې ویل شوي وو چې شارک مایان یا دا منږه یې چې نهنګان بولو دوی یو بل سره د غږ د لارې نه اړیکه نیسي. او د دوی غږ ام د اوبو په څپو کې انتقالېږي. یعنې کله چې یو شارک یا نهنګ غږ کئ، بل نهنګ یا شارک د دوی غږ د اوبو په څپو کې اوري. نو زه فکر کوم چې کېدای شي د وړۍ، وړو ماهیانو په اړه ام امدغه خبره صدق وکړي او واړه مایان به ام د یو بل غږ اوري. <noise> له دې لارې نه بیا تماس سره نیسي. <noise>",
+          "ونوزرنا metrolize محكولاستلا باريك والشيء شارق ميان يدامون بجنهام gangا بورو دو يوبل صراد غابد العرماري الانسي دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو دو"
+        ]
+      ]
+    },
+    {
+      "name": "test_omni_pst",
+      "n": 266,
+      "audio_s": 6381.57,
+      "gpu_elapsed_s": 6.62,
+      "gpu_speed_x": 964.0,
+      "norm_wer": 111.97,
+      "norm_cer": 104.54,
+      "nodigit_norm_wer": 111.97,
+      "strict_wer": 112.17,
+      "strict_cer": 105.13,
+      "samples": [
+        [
+          "omni_pst_test_00000",
+          "مږه د ژمي لپاره ځان ته خواړه ذخیره کوي او خپل بدن چاغوي. هغه د ژمې د خوب لپاره انرژۍ ته اړتیا لري. کله چې هوا سړه شي، نو هغه په خپله ځاله کې ځان پټوي. په هغه وخت کې یې د بدن حرارت، تنفس او نبض کمېږي. مږه څو میاشتې ویده وي ترڅو پسرلی شي. دغه عمل ته ژمنی خوب ویل کېږي.",
+          "Mga'a déjà mi l'apora zonta khwara zakhdakavi or khpal badan chwgavi. Ha' ra'a de jimi di khub l'apora enerjaita artyolari. Kala'a cehawas arashi, nuhaha khaha pakhpla zala' kizon patemi. Pa'haha khawar ki'i de badan ha'ar ararat tanafas al nab ska'mi'gi. Mga'a tsumya'a shti vidavi, tasu psalai shi. Dara amalta jamanai khubu al kige."
+        ],
+        [
+          "omni_pst_test_00001",
+          "مېږيان یوه منظمه ټولنه لري چې هر یو غړی یې ځانګړی کار لري. دوی ملکه مېږې لري چې هګۍ اچوي. کارکوونکي مېږي خواړه راوړي او ځاله پاکوي. سرتیري مېږي د ټولنې ساتنه کوي. دوی د بوی له لارې یو بل سره اړیکه نیسي. دغه همکاري هغوی ته پیاوړې ټولنه جوړوي.",
+          "مگیونی ومنазama tolena lari che hadi okara je zanglaikar lari. دو今а лaka me gileri che hageye chevi karkaun ki magi hwada raori oudala pokavi stash thirimi ghi destolane sattana kevi, دوی دبui lalari yobal sarari kani si. And daha ham kari hahoita piawade tolana jorevi."
+        ]
+      ]
+    }
+  ]
+}

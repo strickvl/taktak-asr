@@ -26,6 +26,7 @@ _TRAIN_TRANSLATE = str.maketrans({
 
 # Strip XML-style annotation tags such as <hesitation>, <noise>, <laughter>
 _TAG_RE = re.compile(r"<[^>]*>")
+_BRACKET_RE = re.compile(r"\[[^\]]*\]")
 # Strip Arabic short-vowel diacritics (harakat) which are inconsistently written.
 _HARAKAT_RE = re.compile(r"[\u064b-\u065f\u0610-\u061a]")
 _WS_RE = re.compile(r"\s+")
@@ -50,6 +51,7 @@ def clean_for_training(text: str) -> str:
     """Clean raw Pashto transcript for supervised training without destroying Pashto letters."""
     text = unicodedata.normalize("NFC", text)
     text = _TAG_RE.sub(" ", text)
+    text = _BRACKET_RE.sub(" ", text)
     text = text.translate(_TRAIN_TRANSLATE)
     text = _HARAKAT_RE.sub("", text)
     text = _WS_RE.sub(" ", text).strip()
