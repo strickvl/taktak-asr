@@ -7,7 +7,7 @@ All models were evaluated on the exact same 6 held-out public Pashto benchmarks 
 | Model | Size | 4-Thread CPU | `test_fleurs` (495) | `test_cv22_clean` (3,576) | `test_cv26` (2,000) | `test_omni_pbt` Southern (200) | `test_omni_pbu` Northern (188) | `test_omni_pst` Central (266) | **6-Bench Avg** |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | `nassimjp/whisper-v1-pashto-turbo` | ~1.54 GiB | 1.09× RT | **27.81%** | **16.19%** | **16.57%** | 17.41% | 13.99% | **8.76%** | **16.79%** |
-| **TakTak (`taktak-ps.tzf.gz`, clean Apache-2.0/CC0)** | **34.15 MiB** | **53.3× RT** | 30.01% *(28.79% nd)* | 17.26% | 17.75% | **16.00%** | **12.83%** | 9.27% | **17.19%** |
+| **TakTak (`taktak-ps.tzf.gz`, clean Apache-2.0/CC0)** | **34.15 MiB** | **113.2× RT** | 29.74% *(28.51% nd)* | 17.29% | 17.77% | **15.95%** | **12.76%** | 9.24% | **17.12%** |
 | `ps_tinyasr_v2` (ours, Kaggle CV26) | 34.15 MiB | 56.3× RT | 30.08% *(29.03% nd)* | 17.84% | 17.76% | 16.23% | 13.51% | 9.85% | 17.55% |
 | `ps_tinyasr_v1` (ours, 72.8h) | 34.15 MiB | 61.9× RT | 33.02% *(31.91% nd)* | 22.59% | 23.74% | 18.79% | 15.92% | 11.56% | 20.94% |
 | `hf-audio/omniasr-ctc-1b-v2` | ~1.86 GiB | 3.39× RT | 32.02% | 26.52% | 28.61% | 19.48% | 15.85% | 13.47% | 22.66% |
@@ -40,7 +40,7 @@ Mirroring `export_tzf_zapformer.py:155–183` 1-to-1 inside `apply_qat()` (166 q
 
 - All clips in the 6 head-to-head benchmarks are `<= 30.0s`, so Whisper baselines run in clean single-window batches with no chunk truncation.
 - `OmniASRForCTC` (`hf-audio/omniasr-ctc-*`) uses token `0` (`<s>`) as its CTC blank token (`ParakeetTokenizer`), so `scripts/benchmark_baselines.py` explicitly collapses consecutive repeats and strips blank `0` before decoding.
-- 4-thread CPU speed was measured on the exact same machine (AMD Ryzen 9 7950X, `torch.set_num_threads(4)` for PyTorch baselines, `--threads 4` for Rust `tinyasr-eval`).
+- 4-thread CPU speed was measured on the exact same machine (AMD Ryzen 9 7950X, `torch.set_num_threads(4)` for PyTorch baselines, `--threads 4` for Rust `tinyasr-eval` built with `patches/tinyasr-x86-speed.patch` and `-C target-cpu=native`; unpatched stock `tinyasr` ran at 53.3× RT with 17.19% Norm WER). See [docs/rust_speed_experiment.md](rust_speed_experiment.md) for the full 5-run alternating A/B speed breakdown and 16-core batch throughput.
 - **Shared cleanup (both modes):** Unicode NFC normalization, strip XML tags (`<hesitation>`, `<noise>`) and bracket tags (`[unclear]`, `[disfluency]`, `[laugh]`), strip bullets (`•`), strip harakat diacritics, strip punctuation, and fold pure keyboard variants (`ك→ک`, `گ→ګ`, `ى→ی`, Urdu *heh* variants `→ ه`).
 - **Strict WER/CER:** Preserves all five distinct Pashto *yeh* characters (`ی / ي / ې / ۍ / ئ`) and *alef* forms. **Normalized WER/CER:** Collapses *yeh* variants (`ي/ې/ۍ/ئ → ی`), *alef* forms (`آ/أ/إ → ا`), `ة → ه`, and `ZWNJ → space`.
 

@@ -1,6 +1,6 @@
 # TakTak (ټک ټک)
 
-An offline, streaming Pashto (`ps`) speech-to-text model that fits in **34 MB**, runs on a plain CPU with no GPU, and transcribes an hour of audio in about a minute.
+An offline, streaming Pashto (`ps`) speech-to-text model that fits in **34 MB**, runs on a plain CPU with no GPU, and transcribes an hour of audio in about **32 seconds** on 4 CPU threads (or ~10 seconds across 16 cores).
 
 *Named after Tak Tak Bazaar (ټک ټک بازار) in Kandahar, where the metalworkers' hammers make it nearly impossible to hear yourself speak.*
 
@@ -15,7 +15,7 @@ I built TakTak to transcribe sensitive field recordings and interviews locally o
 
 Most open Pashto speech-to-text models are fine-tuned Whisper or wav2vec2 checkpoints. They weigh between 460 MB and 3 GB, need a GPU to run comfortably, and chop audio into 30-second windows. On a 4-thread CPU, the larger ones run around 0.6× to 1.1× real-time.
 
-TakTak (`taktak-ps.tzf.gz`) sits in a different corner of the map. It is **34.15 MiB** quantized to INT4, streams continuously in 320 ms chunks with no 30-second limit, and runs at **53× real-time on 4 CPU threads** (over 70× on long clips).
+TakTak (`taktak-ps.tzf.gz`) sits in a different corner of the map. It is **34.15 MiB** quantized to INT4, streams continuously in 320 ms chunks with no 30-second limit, and runs at **113× real-time on 4 CPU threads** with our x86-64 AVX-512 runtime patch (`patches/tinyasr-x86-speed.patch`; 53× RT with unpatched stock `tinyasr`), and up to **575–663× real-time** when transcribing batches across 16 CPU cores.
 
 ![Accuracy vs Model Size](docs/charts/size_vs_wer.png)
 
@@ -28,7 +28,7 @@ Every model below was evaluated on the exact same 6 held-out Pashto test sets (*
 | Model | Size | Streaming | 6-Bench Norm WER | 6-Bench Norm CER | 4-Thread CPU Speed |
 |---|---:|:---:|---:|---:|---:|
 | `nassimjp/whisper-v1-pashto-turbo` (809M) | ~1.54 GiB | No | 16.79% | 6.78% | 1.1× RT |
-| **TakTak (`taktak-ps.tzf.gz`, 64M INT4)** | **34.15 MiB** | **Yes (320 ms)** | **17.19%** | **6.94%** | **53.3× RT** |
+| **TakTak (`taktak-ps.tzf.gz`, 64M INT4)** | **34.15 MiB** | **Yes (320 ms)** | **17.12%** | **6.92%** | **113.2× RT** |
 | `hf-audio/omniasr-ctc-1b-v2` (Meta, 976M) | ~1.86 GiB | No | 22.66% | 7.75% | 3.4× RT |
 | `mibarhim/whisper-small-pashto` (244M) | ~461 MiB | No | 25.53% | 10.68% | 2.6× RT |
 | `Nasimbahar/pashto-ghag-whisper-medium` (769M) | ~1.46 GiB | No | 26.11% | 15.38% | 1.1× RT |
@@ -38,9 +38,9 @@ Every model below was evaluated on the exact same 6 held-out Pashto test sets (*
 | `openai/whisper-large-v3` (zero-shot, 1.55B) | ~2.95 GiB | No | 78.06% | 28.31% | 0.6× RT |
 | `openai/whisper-tiny` (zero-shot, 39M) | ~75 MiB | No | 136.16% | 130.34% | 13.7× RT |
 
-Among models under 500 MB (and among streaming CPU models of any size), TakTak leads by a wide margin. Even against 1.5–3 GB GPU models, it beats `Katib-ASR`, `Pashto Ghag`, and Meta's 1B `OmniASR` on all six test sets, and lands within 0.4 WER points of the strongest 809M Whisper Turbo fine-tune while running ~49× faster on CPU at 1/46th the size. On Southern (16.0% vs 17.4%) and Northern (12.8% vs 14.0%) Pashto field recordings, TakTak beats Whisper Turbo outright.
+Among models under 500 MB (and among streaming CPU models of any size), TakTak leads by a wide margin. Even against 1.5–3 GB GPU models, it beats `Katib-ASR`, `Pashto Ghag`, and Meta's 1B `OmniASR` on all six test sets, and lands within 0.33 WER points of the strongest 809M Whisper Turbo fine-tune while running **~103× faster on CPU** at 1/46th the size. On Southern (16.0% vs 17.4%) and Northern (12.8% vs 14.0%) Pashto field recordings, TakTak beats Whisper Turbo outright.
 
-On two newer CC0 test sets, TakTak reaches **14.36% Norm WER / 5.80% CER** on official speaker-disjoint Common Voice 28.0 (`test_cv28`, 2,014 clips) and **34.55% Norm WER / 18.06% CER** on long-form (~66 second average) Common Voice Spontaneous Speech 6.0 monologues (`test_cv_spontaneous_clean`, 85 clips across 12 unseen speakers).
+On two newer CC0 test sets, TakTak reaches **14.38% Norm WER / 5.81% CER** on official speaker-disjoint Common Voice 28.0 (`test_cv28`, 2,014 clips, 136.9× RT) and **34.46% Norm WER / 18.04% CER** on long-form (~66 second average) Common Voice Spontaneous Speech 6.0 monologues (`test_cv_spontaneous_clean`, 85 clips across 12 unseen speakers, 77.0× RT).
 
 ![Per-Dialect and Domain WER](docs/charts/by_dialect_wer.png)
 
@@ -88,3 +88,4 @@ Informal, noisy, or heavily accented long-form speech is still harder than clean
 
 - [docs/benchmarks.md](docs/benchmarks.md): full per-benchmark tables, scoring rules, QAT vs pre-QAT checks, and dataset audits.
 - [docs/training.md](docs/training.md): why naive cross-lingual fine-tuning collapses the encoder, the v1/v2/v3 training recipes, reproduction commands, and Dari zero-shot notes.
+- [docs/rust_speed_experiment.md](docs/rust_speed_experiment.md): how we profiled `tinyasr`, fixed a redundant double-encoder bug, added x86-64 AVX-512 activations/FMA GEMM and batched VAD, and benchmarked Rust (`113× RT` 4-thread / `575–663× RT` 16-core batch) against Blood.

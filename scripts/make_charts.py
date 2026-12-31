@@ -167,9 +167,9 @@ ax.text(
 )
 
 ax.set_xscale("log")
-ax.set_xlim(0.45, 95)
+ax.set_xlim(0.45, 190)
 ax.set_ylim(8, 86)
-ax.set_xticks([0.5, 1, 2, 5, 10, 25, 50, 75])
+ax.set_xticks([0.5, 1, 2, 5, 10, 25, 50, 100, 150])
 ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f"{x:g}×"))
 ax.set_xlabel("Measured 4-thread CPU speed (× real-time, higher is faster — log scale)", fontsize=10, labelpad=8)
 ax.set_ylabel("Word Error Rate (%, lower is better)", fontsize=10, labelpad=8)
