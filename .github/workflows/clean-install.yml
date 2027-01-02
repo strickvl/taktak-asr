@@ -1,0 +1,54 @@
+name: Clean install
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  transcribe:
+    name: Offline transcription on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.4"
+          enable-cache: false
+      - name: Follow the README from a fresh checkout
+        run: |
+          uname -m
+          rustc --version
+          bash scripts/setup.sh
+          uv pip check --python .venv/bin/python
+      - name: Check CLI errors and runtime behavior
+        run: |
+          .venv/bin/python -m unittest discover -s tests
+          bash scripts/setup.sh
+      - name: Fetch and verify a single public FLEURS recording
+        run: .venv/bin/python tests/smoke_install.py --fetch "$RUNNER_TEMP/speech.wav"
+      - name: Run speech, silence and repeat in a Linux network namespace
+        if: runner.os == 'Linux'
+        # Drop privileges before running any Python or project code.
+        run: |
+          sudo -n /usr/bin/unshare --net -- /usr/bin/setpriv \
+            --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs -- \
+            "$PWD/.venv/bin/python" tests/smoke_install.py "$RUNNER_TEMP/speech.wav"
+      - name: Run speech, silence and repeat with macOS networking denied
+        if: runner.os == 'macOS'
+        run: |
+          /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' \
+            .venv/bin/python tests/smoke_install.py "$RUNNER_TEMP/speech.wav"
+      - name: Ensure setup and transcription leave a clean checkout
+        run: test -z "$(git status --porcelain)"

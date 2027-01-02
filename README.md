@@ -11,6 +11,26 @@ Built on Telegram's [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) 
 
 I built TakTak to transcribe sensitive field recordings and interviews locally on a laptop, without sending audio to a cloud API or needing a GPU.
 
+## Quickstart
+
+On macOS or Linux, install [uv](https://docs.astral.sh/uv/getting-started/installation/) and [stable Rust with Cargo](https://rustup.rs/). You’ll also need Bash, Git, curl and a system linker (Xcode Command Line Tools on macOS or `build-essential` on Ubuntu). Run these commands once on the computer you’ll use for transcription.
+
+```bash
+git clone https://github.com/strickvl/taktak-asr.git
+cd taktak-asr
+bash scripts/setup.sh
+```
+
+You can now disconnect from the internet. Replace `recording.m4a` with a local WAV, FLAC, MP3, M4A or Ogg file. To transcribe several recordings in order, pass their paths together.
+
+```bash
+.venv/bin/python scripts/transcribe.py recording.m4a
+```
+
+[Setup](scripts/setup.sh) creates a Python 3.12 environment, downloads the 34.15 MiB Pashto model and the voice detector, and builds the decoder with the [CPU speed patch](docs/rust_speed_experiment.md). It checks the weights and patched source against recorded SHA-256 hashes and skips TinyASR’s other language models. If a file fails verification, move it aside and rerun setup.
+
+The [clean-install test](.github/workflows/clean-install.yml) uses one public [Google FLEURS](https://huggingface.co/datasets/google/fleurs) recording ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). With networking blocked, it checks that the same clip produces identical text before and after two seconds of silence, and that silence produces no text.
+
 ## Why TakTak is different
 
 Most open Pashto speech-to-text models are fine-tuned Whisper or wav2vec2 checkpoints. They weigh between 460 MB and 3 GB, need a GPU to run comfortably, and chop audio into 30-second windows. On a 4-thread CPU, the larger ones run around 0.6× to 1.1× real-time.
@@ -46,17 +66,12 @@ On two newer CC0 test sets, TakTak reaches **14.38% Norm WER / 5.81% CER** on of
 
 For full per-dialect tables, strict vs normalized scoring rules, INT4 QAT checks, and dataset audits, see [docs/benchmarks.md](docs/benchmarks.md).
 
-## Quickstart
+### Run the CPU evaluation
 
-Download `taktak-ps.tzf.gz` from [strickvl/taktak-asr](https://huggingface.co/strickvl/taktak-asr) into `models/`, then transcribe any local audio file (`.wav`, `.flac`, `.mp3`, `.m4a`, `.ogg`) completely offline on CPU:
-
-```bash
-.venv/bin/python scripts/transcribe.py path/to/recording.m4a
-```
-
-To run the full CPU evaluation yourself:
+The full evaluation also needs `jiwer`, `soundfile` and your own local copies of the benchmark audio and manifests. The [quickstart](#quickstart) skips these downloads.
 
 ```bash
+uv pip install --python .venv/bin/python jiwer soundfile
 .venv/bin/python scripts/eval_tzf.py \
   --model models/taktak-ps.tzf.gz --lang ps --beam 4 --threads 4 \
   --out-json results/ps_tinyasr_v3_eval.json \
